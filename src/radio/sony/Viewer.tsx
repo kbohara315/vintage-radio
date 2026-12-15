@@ -4,7 +4,6 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { buildBase } from './base'
 import { buildSony } from './cabinet'
-import { contactShadow } from './finishes'
 import type { Radio } from '../../hooks/useRadio'
 import { bindPanel, updatePanel, type Control } from './interaction'
 import './viewer.css'
@@ -34,12 +33,11 @@ function showRadio(
   current: () => Radio,
   onControl: ViewerProps['onControl'],
 ) {
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true })
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true })
   renderer.toneMapping = T.NeutralToneMapping
   renderer.toneMappingExposure = 0.87
   const scene = new T.Scene()
-  scene.background = new T.Color('#eeeae4')
-  const camera = new T.PerspectiveCamera(28, 1, 10, 4000)
+  const camera = new T.PerspectiveCamera(28, 1, 20, 10000)
   const room = new RoomEnvironment()
   const generator = new T.PMREMGenerator(renderer)
   const studio = generator.fromScene(room, 0.035)
@@ -64,40 +62,76 @@ function showRadio(
     }
   })
   const key = new T.DirectionalLight(0xfff2df, 1.75)
-  key.position.set(-260, 430, 520)
+  key.position.set(-780, 1290, 1560)
   key.castShadow = true
-  // Reaches the far corners of the country base at 0.37 mm per texel.
+  // Keep the shadow texture budget fixed as the table changes shape.
   key.shadow.mapSize.set(1536, 1152)
-  key.shadow.camera = new T.OrthographicCamera(-285, 285, 190, -250, 300, 1100)
-  key.shadow.normalBias = 0.42
+  key.shadow.camera = new T.OrthographicCamera(-1000, 1000, 680, -820, 700, 3800)
+  key.shadow.normalBias = 1.15
   key.shadow.radius = 3
   key.shadow.intensity = 0.65
   const fill = new T.DirectionalLight(0xe5efff, 1.35)
   fill.position.set(4, 2, -3)
   scene.add(key, fill)
-  const shadow = new T.Mesh(
-    new T.PlaneGeometry(458, 219),
-    new T.MeshBasicMaterial({
-      map: contactShadow(),
-      transparent: true,
-      depthWrite: false,
-    }),
-  )
-  shadow.rotation.x = -Math.PI / 2
-  shadow.position.set(0, -116.2, 1)
-  scene.add(shadow)
   const panel = bindPanel(canvas, camera, panelControls, current, onControl)
   const orbit = new OrbitControls(camera, canvas)
   orbit.enableDamping = false
   orbit.maxTargetRadius = 125
-  orbit.panSpeed = 0.85
+  orbit.panSpeed = 0.45
   orbit.rotateSpeed = 0.65
-  orbit.zoomSpeed = 0.9
-  orbit.minDistance = 345
-  const initial = new T.Vector3(0.485, 0.5, 1).normalize()
-  const fit = 850
-  // Slightly below the cabinet's centre, to frame the radio together with its base.
-  const centre = new T.Vector3(0, -14, 0)
+  orbit.zoomSpeed = 1.25
+  const initial = new T.Vector3(0.24, 0.41, 1).normalize()
+  const fit = 3200
+  // Keep the lens outside even the longest coast when orbiting at maximum zoom.
+  orbit.minDistance = 1450
+  orbit.maxDistance = fit * 2
+  const framing = canvas.parentElement!
+  const cabinet: T.Vector3[] = []
+  const bounds = new T.Box3().setFromObject(radio)
+  for (const x of [bounds.min.x, bounds.max.x])
+    for (const y of [bounds.min.y, bounds.max.y])
+      for (const z of [bounds.min.z, bounds.max.z]) cabinet.push(new T.Vector3(x, y, z))
+  const inverse = new T.Quaternion()
+  const projected = new T.Box2()
+  const point = new T.Vector3()
+  const screen = new T.Vector2()
+  function project(p: T.Vector3) {
+    point.copy(p).applyQuaternion(inverse)
+    projected.expandByPoint(screen.set(point.x, point.y).multiplyScalar(fit / (fit - point.z)))
+  }
+  // Fit the actual silhouette at the reference distance, independent of the user's
+  // dolly and pan. As we move in, centre the lens on the radio instead of the table.
+  let viewChanged = true
+  function changeView() {
+    viewChanged = true
+    invalidate()
+  }
+  function frameView() {
+    const w = canvas.clientWidth,
+      h = canvas.clientHeight,
+      available = framing.clientHeight
+    if (!w || !h || !available) return
+    inverse.copy(camera.quaternion).invert()
+    projected.makeEmpty()
+    cabinet.forEach(project)
+    country.outline.forEach(project)
+    const { x, y } = projected.getSize(screen)
+    const aspect = w / available
+    const full = Math.max(x / (aspect * 0.9), y / 0.83)
+    const distance = orbit.getDistance()
+    const wide = T.MathUtils.smoothstep(distance, orbit.minDistance, fit)
+    const close = (Math.max(220, 345 / aspect) * fit) / orbit.minDistance
+    const span = T.MathUtils.lerp(Math.min(close, full), full, wide)
+    const pixelsPerUnit = (available * fit) / (span * distance)
+    const offset = projected
+      .getCenter(screen)
+      .multiplyScalar(wide * pixelsPerUnit)
+    camera.fov = 2 * T.MathUtils.radToDeg(Math.atan(span / (2 * fit)))
+    camera.setViewOffset(w, available, offset.x, -offset.y, w, h)
+    const elevation = (camera.position.y - orbit.target.y) / distance
+    country.shadow.material.opacity = T.MathUtils.smoothstep(elevation, 0.005, 0.14)
+    viewChanged = false
+  }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const levels = { level: 0, bass: 0, mid: 0, treble: 0 }
   let frame = 0
@@ -113,15 +147,11 @@ function showRadio(
     if (animate) panelControls.scale.emissiveIntensity += levels.level * 0.5
     if (bandX !== panelControls.band.position.x || loudnessX !== panelControls.loudness.position.x)
       renderer.shadowMap.needsUpdate = true
-    if (country.show(r.country)) renderer.shadowMap.needsUpdate = true
-    const elevation = (camera.position.y - orbit.target.y) / orbit.getDistance()
-    // From above or below, the cabinet's diagonal can fill the vertical frame.
-    // Reserve clearance for it without cancelling the user's zoom.
-    const height = 350 + 115 * T.MathUtils.smoothstep(Math.abs(elevation), 0.02, 0.69)
-    const span = Math.max(height, 480 / camera.aspect)
-    camera.fov = 2 * T.MathUtils.radToDeg(Math.atan(span / (2 * fit)))
-    camera.updateProjectionMatrix()
-    shadow.material.opacity = country.shadow.material.opacity = T.MathUtils.smoothstep(elevation, 0.005, 0.14)
+    if (country.show(r.country)) {
+      renderer.shadowMap.needsUpdate = true
+      viewChanged = true
+    }
+    if (viewChanged) frameView()
     renderer.render(scene, camera)
     if (animate) invalidate()
   }
@@ -129,12 +159,11 @@ function showRadio(
     if (!frame) frame = requestAnimationFrame(draw)
   }
   function reset() {
-    orbit.target.copy(centre)
-    camera.position.copy(initial).multiplyScalar(fit).add(centre)
+    orbit.target.set(0, 0, 0)
+    camera.position.copy(initial).multiplyScalar(fit)
     orbit.update()
     invalidate()
   }
-  const framing = canvas.parentElement!
   function resize() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight,
@@ -142,11 +171,7 @@ function showRadio(
     if (!w || !h || !frameHeight) return
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     renderer.setSize(w, h, false)
-    // Keep the default view above the controls and extend its lower edge when zooming.
-    camera.setViewOffset(w, frameHeight, 0, 0, w, h)
-    orbit.maxDistance = fit * 2.2
-    orbit.update()
-    invalidate()
+    changeView()
   }
   function keydown(event: KeyboardEvent) {
     if (
@@ -192,7 +217,7 @@ function showRadio(
     orbit.update()
   }
   reset()
-  orbit.addEventListener('change', invalidate)
+  orbit.addEventListener('change', changeView)
   const observer = new ResizeObserver(resize)
   observer.observe(canvas)
   observer.observe(framing)
@@ -214,7 +239,7 @@ function showRadio(
       canvas.removeEventListener('dblclick', doubleClick)
       canvas.removeEventListener('webglcontextrestored', invalidate)
       window.removeEventListener('keydown', keydown)
-      orbit.removeEventListener('change', invalidate)
+      orbit.removeEventListener('change', changeView)
       orbit.dispose()
       cancelAnimationFrame(frame)
       disposeScene(scene)

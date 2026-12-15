@@ -1,11 +1,12 @@
 body {
   margin: 0;
-  background: #eeeae4;
+  background: #f5e2cd;
   overflow: hidden;
   overscroll-behavior: none;
 }
 .sony-viewer {
   display: block;
+  background: radial-gradient(ellipse at 48% 40%, #fff2df, #f7e4cc 68%, #eed6bd);
   width: 100%;
   height: 100%;
   cursor: grab;

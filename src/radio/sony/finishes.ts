@@ -302,23 +302,35 @@ export function contactShadow() {
   })
 }
 
-// One pixel per millimetre is plenty for a blur. Points are in shape space, with y up.
-export function baseShadow(w: number, d: number, rings: T.Vector2[][]) {
-  const size: [number, number] = [w + 80, d + 80]
-  const map = texture(...size, (c) => {
-    c.translate(size[0] / 2, size[1] / 2)
+// Bake the soft pool under the slab and the tighter shadows of the support blocks together.
+export function baseShadow(
+  w: number,
+  d: number,
+  rings: T.Vector2[][],
+  { cx, cz, feet }: { cx: number; cz: number; feet: { x: number; z: number; size: number }[] },
+) {
+  const size: [number, number] = [w + 360, d + 360]
+  const map = texture(Math.ceil(size[0] / 2), Math.ceil(size[1] / 2), (c) => {
+    c.scale(0.5, 0.5)
+    c.translate(size[0] / 2 + cx, size[1] / 2 + cz)
     c.beginPath()
     for (const ring of rings) {
-      c.moveTo(ring[0].x, -ring[0].y)
-      for (const { x, y } of ring) c.lineTo(x, -y)
+      c.moveTo(ring[0].x + 26, -ring[0].y - 20)
+      for (const { x, y } of ring) c.lineTo(x + 26, -y - 20)
       c.closePath()
     }
-    c.filter = 'blur(12px)'
-    c.fillStyle = '#2218114d'
+    c.filter = 'blur(24px)'
+    c.fillStyle = '#47240e80'
     c.fill('evenodd')
-    c.filter = 'blur(3px)'
-    c.fillStyle = '#1c140e80'
-    c.fill('evenodd')
+    c.beginPath()
+    for (const { x, z, size } of feet)
+      c.roundRect(x - size / 2, z - size / 2, size, size, size * 0.13)
+    c.filter = 'blur(10px)'
+    c.fillStyle = '#321908ab'
+    c.fill()
+    c.filter = 'blur(2px)'
+    c.fillStyle = '#281106da'
+    c.fill()
   })
   return { map, size }
 }
