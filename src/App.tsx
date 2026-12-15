@@ -17,6 +17,7 @@ const icons = {
   next: 'M19 5v14 M5 5l11 7-11 7z',
   globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3c-5 4-5 14 0 18 5-4 5-14 0-18',
   stations: 'M3 6h2m4 0h12M3 12h2m4 0h12M3 18h2m4 0h12',
+  map: 'M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3z M9 2v17 M15 5v17',
   volume: 'M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6 M19 6q6 6 0 12',
   reset: 'M3 11a9 9 0 1 1 2 7M3 4v7h7',
 }
@@ -42,11 +43,29 @@ const shortcutsEnabled = () =>
   !document.querySelector('dialog[open], [role="dialog"][data-open]') &&
   !document.activeElement?.closest('input,select,textarea,[contenteditable="true"]')
 
+const sceneKey = 'vintage-radio:scene'
+function loadTable() {
+  try {
+    return localStorage.getItem(sceneKey) === 'table'
+  } catch {
+    return false
+  }
+}
+
 export default function App() {
   const radio = useRadio()
   const [page, setPage] = useState<Page | null>(null)
   const [control, showControl] = useState<Control | null>(null)
   const [resetId, setResetId] = useState(0)
+  const [table, setTable] = useState(loadTable)
+  function toggleTable() {
+    setTable(!table)
+    try {
+      localStorage.setItem(sceneKey, table ? 'radio' : 'table')
+    } catch {
+      // Keep switching views usable when storage is unavailable.
+    }
+  }
   const { power, band, freq, tuning, country, stations, volume } = radio
   const meta = getCountryMeta(country)
   const dial = freq[band]
@@ -100,7 +119,7 @@ export default function App() {
   return (
     <main className="listening">
       <div className="scene-view">
-        <Viewer receiver={radio} onControl={showControl} resetId={resetId} />
+        <Viewer receiver={radio} onControl={showControl} resetId={resetId} table={table} />
         {control && <output className="reading">{feedback}</output>}
       </div>
       <div className="utilities">
@@ -180,6 +199,16 @@ export default function App() {
         <button className="browse" onClick={() => setPage('Stations')}>
           <Icon name="stations" />
           Stations
+        </button>
+        <button
+          className="browse map"
+          aria-label="Country map table"
+          aria-pressed={table}
+          title={table ? 'Show radio only' : 'Show country map table'}
+          onClick={toggleTable}
+        >
+          <Icon name="map" />
+          Map
         </button>
       </div>
       {page && <Directory page={page} radio={radio} onPage={setPage} tuned={tuned} />}

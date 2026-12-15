@@ -4,11 +4,22 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { buildBase } from './base'
 import { buildSony } from './cabinet'
+import { contactShadow } from './finishes'
+import { getCountryMeta } from '../../data/countries'
 import type { Radio } from '../../hooks/useRadio'
 import { bindPanel, updatePanel, type Control } from './interaction'
 import './viewer.css'
 
-type ViewerProps = { receiver: Radio; onControl: (name: Control | null) => void; resetId: number }
+type ViewerProps = {
+  receiver: Radio
+  onControl: (name: Control | null) => void
+  resetId: number
+  table: boolean
+}
+
+const radioHome = new T.Vector3(0.485, 0.285, 1).setLength(850)
+const tableHome = new T.Vector3(0.24, 0.41, 1).setLength(3200)
+const { lerp, smoothstep } = T.MathUtils
 
 function disposeScene(scene: T.Scene) {
   const maps = new Set<T.Texture>()
@@ -30,7 +41,8 @@ function disposeScene(scene: T.Scene) {
 
 function showRadio(
   canvas: HTMLCanvasElement,
-  current: () => Radio,
+  title: HTMLElement,
+  current: () => Pick<ViewerProps, 'receiver' | 'table'>,
   onControl: ViewerProps['onControl'],
 ) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true })
@@ -49,9 +61,25 @@ function showRadio(
   })
   room.dispose()
   const { radio, panelControls, cloth, wood } = buildSony()
-  const country = buildBase(wood)
-  scene.add(radio, country.base)
-  // Cache shadows until a physical switch moves or the country changes.
+  const country = buildBase(wood.clone())
+  // Write premultiplied alpha straight to the transparent canvas. The relief still
+  // depth-tests as one solid object, so the legs never show through the surface.
+  const finishes = new Set<T.Material>()
+  country.base.traverse((part) => {
+    if (part instanceof T.Mesh && part !== country.shadow) {
+      part.material.blending = T.NoBlending
+      part.material.premultipliedAlpha = true
+      finishes.add(part.material)
+    }
+  })
+  const shadow = new T.Mesh(
+    new T.PlaneGeometry(458, 219),
+    new T.MeshBasicMaterial({ map: contactShadow(), transparent: true, depthWrite: false }),
+  )
+  shadow.rotation.x = -Math.PI / 2
+  shadow.position.set(0, -115.7, 1)
+  scene.add(radio, shadow, country.base)
+  // Cache shadows whenever the physical switches and table are still.
   renderer.shadowMap.enabled = true
   renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.needsUpdate = true
@@ -73,18 +101,23 @@ function showRadio(
   const fill = new T.DirectionalLight(0xe5efff, 1.35)
   fill.position.set(4, 2, -3)
   scene.add(key, fill)
-  const panel = bindPanel(canvas, camera, panelControls, current, onControl)
+  canvas.addEventListener('pointerdown', interrupt, true)
+  canvas.addEventListener('wheel', interrupt, { capture: true, passive: true })
+  const panel = bindPanel(canvas, camera, panelControls, () => current().receiver, onControl)
   const orbit = new OrbitControls(camera, canvas)
   orbit.enableDamping = false
   orbit.maxTargetRadius = 125
-  orbit.panSpeed = 0.45
   orbit.rotateSpeed = 0.65
-  orbit.zoomSpeed = 1.25
-  const initial = new T.Vector3(0.24, 0.41, 1).normalize()
-  const fit = 3200
-  // Keep the lens outside even the longest coast when orbiting at maximum zoom.
-  orbit.minDistance = 1450
-  orbit.maxDistance = fit * 2
+  const fit = tableHome.length()
+  let table = current().table
+  const destination = new T.Spherical().setFromVector3(tableHome)
+  const homeRotation = new T.Quaternion().setFromRotationMatrix(
+    new T.Matrix4().lookAt(tableHome, orbit.target, camera.up),
+  )
+  type Intro = { start?: number; from: T.Spherical; target: T.Vector3 }
+  let intro: Intro | null = null
+  let holdProjection = false
+  let handoff: { start: number; title: number; relief: number } | null = null
   const framing = canvas.parentElement!
   const cabinet: T.Vector3[] = []
   const bounds = new T.Box3().setFromObject(radio)
@@ -106,38 +139,71 @@ function showRadio(
     viewChanged = true
     invalidate()
   }
-  function frameView() {
+  function frameView(travel = 1, headroom = 0) {
     const w = canvas.clientWidth,
       h = canvas.clientHeight,
       available = framing.clientHeight
     if (!w || !h || !available) return
-    inverse.copy(camera.quaternion).invert()
-    projected.makeEmpty()
-    cabinet.forEach(project)
-    country.outline.forEach(project)
-    const { x, y } = projected.getSize(screen)
     const aspect = w / available
-    const full = Math.max(x / (aspect * 0.9), y / 0.83)
     const distance = orbit.getDistance()
-    const wide = T.MathUtils.smoothstep(distance, orbit.minDistance, fit)
-    const close = (Math.max(220, 345 / aspect) * fit) / orbit.minDistance
-    const span = T.MathUtils.lerp(Math.min(close, full), full, wide)
-    const pixelsPerUnit = (available * fit) / (span * distance)
-    const offset = projected
-      .getCenter(screen)
-      .multiplyScalar(wide * pixelsPerUnit)
-    camera.fov = 2 * T.MathUtils.radToDeg(Math.atan(span / (2 * fit)))
-    camera.setViewOffset(w, available, offset.x, -offset.y, w, h)
     const elevation = (camera.position.y - orbit.target.y) / distance
-    country.shadow.material.opacity = T.MathUtils.smoothstep(elevation, 0.005, 0.14)
+    const opacity = smoothstep(elevation, 0.005, 0.14)
+    country.shadow.material.opacity = opacity * tableOpacity
+    shadow.material.opacity = opacity * (1 - tableOpacity)
     viewChanged = false
+    // On interruption the lens and view offset belong to the user as well.
+    if (holdProjection) return
+
+    const startElevation = intro ? Math.cos(intro.from.phi) : elevation
+    const height = 350 + 115 * smoothstep(Math.abs(startElevation), 0.02, 0.69)
+    let lens = Math.max(height, 451 / aspect) / radioHome.length()
+    const offset = screen.set(0, 0)
+    if (table) {
+      // During the reveal, fit only the destination. Re-fitting a changing
+      // silhouette on every turn would cause the lens to pump mid-shot.
+      inverse.copy(intro ? homeRotation : camera.quaternion).invert()
+      projected.makeEmpty()
+      cabinet.forEach(project)
+      country.outline.forEach(project)
+      const { x, y } = projected.getSize(screen)
+      const full = Math.max(x / (aspect * 0.9), y / 0.83)
+      const wide = intro ? 1 : smoothstep(distance, orbit.minDistance, fit)
+      const close = (Math.max(220, 345 / aspect) * fit) / orbit.minDistance
+      const span = lerp(Math.min(close, full), full, wide)
+      // Interpolating the lens and distance in log space gives a single,
+      // continuous change in apparent size, even on a narrow portrait screen.
+      lens *= (span / (fit * lens)) ** travel
+      const pixelsPerUnit = (available * fit) / (span * (intro ? fit : distance))
+      projected.getCenter(offset).multiplyScalar(travel ** 3 * wide * pixelsPerUnit)
+      offset.y += headroom * available * smoothstep(aspect, 0.52, 1.4)
+    }
+    camera.fov = 2 * T.MathUtils.radToDeg(Math.atan(lens / 2))
+    camera.setViewOffset(w, available, offset.x, -offset.y, w, h)
+  }
+  let tableOpacity = 0
+  function setRelief(opacity: number) {
+    tableOpacity = opacity
+    for (const material of finishes) material.opacity = opacity
+    shadow.visible = opacity < 1
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const levels = { level: 0, bass: 0, mid: 0, treble: 0 }
   let frame = 0
-  function draw() {
+  function draw(now: number) {
     frame = 0
-    const r = current()
+    const { receiver: r, table: requested } = current()
+    const switching = requested !== table
+    if (switching) {
+      table = requested
+      if (table && !reduced.matches) {
+        intro = {
+          from: new T.Spherical().setFromVector3(camera.position.clone().sub(orbit.target)),
+          target: orbit.target.clone(),
+        }
+        country.base.visible = true
+        renderer.shadowMap.needsUpdate = true
+      } else reset()
+    }
     const animate = r.power && !reduced.matches
     if (animate) r.readVisual(levels)
     cloth.color.set('#d1c4bd').multiplyScalar(animate ? 1 + levels.bass * 0.12 : 1)
@@ -147,28 +213,93 @@ function showRadio(
     if (animate) panelControls.scale.emissiveIntensity += levels.level * 0.5
     if (bandX !== panelControls.band.position.x || loudnessX !== panelControls.loudness.position.x)
       renderer.shadowMap.needsUpdate = true
-    if (country.show(r.country)) {
+    if (table && country.show(r.country)) {
+      holdProjection = false
       renderer.shadowMap.needsUpdate = true
       viewChanged = true
     }
+    if (intro) {
+      // Start after the first render so building the relief and compiling its
+      // shaders cannot consume the opening of the shot on a slower device.
+      if (!switching) intro.start ??= now
+      const t = reduced.matches ? 1 : Math.min(1, (now - (intro.start ?? now)) / 2500)
+      reveal(t, intro)
+    }
+    if (handoff) {
+      // Finish the crossfade without writing to the camera after a gesture.
+      const fade = reduced.matches ? 1 : smoothstep(now - handoff.start, 0, 220)
+      setRelief(lerp(handoff.relief, 1, fade))
+      title.style.opacity = String(handoff.title * (1 - fade))
+      viewChanged = true
+      if (fade === 1) handoff = null
+    }
     if (viewChanged) frameView()
     renderer.render(scene, camera)
-    if (animate) invalidate()
+    if (animate || intro || handoff) invalidate()
   }
   function invalidate() {
     if (!frame) frame = requestAnimationFrame(draw)
   }
+  function reveal(t: number, { from, target }: Intro) {
+    // Ease into the pullback, then spend the last third gently coasting home.
+    const travel = 1 - (1 - t) ** 3 * (1 + 3 * t)
+    const arc = Math.sin(Math.PI * travel)
+    const angle = destination.theta - from.theta
+    orbit.target.copy(target).multiplyScalar(1 - travel)
+    camera.position
+      .setFromSphericalCoords(
+        from.radius * (fit / from.radius) ** travel,
+        lerp(from.phi, destination.phi, travel) - 0.11 * arc,
+        from.theta + Math.atan2(Math.sin(angle), Math.cos(angle)) * travel - 0.045 * arc,
+      )
+      .add(orbit.target)
+    camera.lookAt(orbit.target)
+    setRelief(smoothstep(t, 0.12, 0.62))
+    const enter = smoothstep(t, 0.12, 0.38)
+    title.style.opacity = String(enter * (1 - smoothstep(t, 0.46, 0.7)))
+    title.style.transform = `translateY(${(1 - enter) * 9}px)`
+    // Leave space for the title above even the tallest relief, without zooming.
+    frameView(travel, 0.11 * Math.sin(Math.PI * t) ** 2)
+    if (t === 1) {
+      intro = null
+      configureOrbit()
+      orbit.update()
+    }
+  }
+  function configureOrbit() {
+    orbit.panSpeed = table ? 0.45 : 0.85
+    orbit.zoomSpeed = table ? 1.25 : 0.9
+    orbit.minDistance = table ? Math.min(1450, orbit.getDistance()) : 345
+    orbit.maxDistance = table ? fit * 2 : radioHome.length() * 2.2
+  }
   function reset() {
+    intro = null
+    handoff = null
+    holdProjection = false
+    title.style.opacity = '0'
+    country.base.visible = table
+    setRelief(table ? 1 : 0)
+    renderer.shadowMap.needsUpdate = true
     orbit.target.set(0, 0, 0)
-    camera.position.copy(initial).multiplyScalar(fit)
+    camera.position.copy(table ? tableHome : radioHome)
+    configureOrbit()
     orbit.update()
-    invalidate()
+    changeView()
+  }
+  function interrupt() {
+    if (!intro) return
+    intro = null
+    holdProjection = true
+    handoff = { start: performance.now(), title: Number(title.style.opacity), relief: tableOpacity }
+    configureOrbit()
+    changeView()
   }
   function resize() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight,
       frameHeight = framing.clientHeight
     if (!w || !h || !frameHeight) return
+    holdProjection = false
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     renderer.setSize(w, h, false)
     changeView()
@@ -183,6 +314,8 @@ function showRadio(
     )
       return
     if (event.key.startsWith('Arrow') && !event.shiftKey) return
+    if (intro && ['j', 'l', 'ArrowUp', 'ArrowDown', '+', '=', '-'].includes(event.key))
+      interrupt()
     const p = new T.Spherical().setFromVector3(camera.position.clone().sub(orbit.target))
     switch (event.key) {
       case 'j':
@@ -240,6 +373,8 @@ function showRadio(
       canvas.removeEventListener('webglcontextrestored', invalidate)
       window.removeEventListener('keydown', keydown)
       orbit.removeEventListener('change', changeView)
+      canvas.removeEventListener('pointerdown', interrupt, true)
+      canvas.removeEventListener('wheel', interrupt, true)
       orbit.dispose()
       cancelAnimationFrame(frame)
       disposeScene(scene)
@@ -250,20 +385,23 @@ function showRadio(
   }
 }
 
-export default function Viewer({ receiver, onControl, resetId }: ViewerProps) {
+export default function Viewer({ receiver, onControl, resetId, table }: ViewerProps) {
   const ref = useRef<HTMLCanvasElement>(null)
-  const live = useRef(receiver)
+  const title = useRef<HTMLDivElement>(null)
+  const name = getCountryMeta(receiver.country).name
+  const live = useRef({ receiver, table })
   const viewer = useRef<ReturnType<typeof showRadio> | null>(null)
   useLayoutEffect(() => {
-    live.current = receiver
+    live.current = { receiver, table }
     viewer.current?.invalidate()
-  }, [receiver])
+  }, [receiver, table])
   useEffect(() => {
     viewer.current?.reset()
   }, [resetId])
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      if (ref.current) viewer.current = showRadio(ref.current, () => live.current, onControl)
+      if (ref.current && title.current)
+        viewer.current = showRadio(ref.current, title.current, () => live.current, onControl)
     })
     return () => {
       cancelAnimationFrame(frame)
@@ -272,10 +410,20 @@ export default function Viewer({ receiver, onControl, resetId }: ViewerProps) {
     }
   }, [onControl])
   return (
-    <canvas
-      ref={ref}
-      className="sony-viewer"
-      aria-label="Sony ICF-9740W. Tap the lower knob for power. Drag knobs up or down, or drag the glass dial to tune. Drag the cabinet to rotate. Pinch or scroll to zoom."
-    />
+    <>
+      <div
+        ref={title}
+        className="country-title"
+        aria-hidden="true"
+        style={{ fontSize: `min(9dvh, ${95 / T.MathUtils.clamp(name.length, 6, 18)}vw)` }}
+      >
+        {name}
+      </div>
+      <canvas
+        ref={ref}
+        className="sony-viewer"
+        aria-label="Sony ICF-9740W. Tap the lower knob for power. Drag knobs up or down, or drag the glass dial to tune. Drag the cabinet to rotate. Pinch or scroll to zoom."
+      />
+    </>
   )
 }

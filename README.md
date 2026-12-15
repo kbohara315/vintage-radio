@@ -50,8 +50,11 @@ With `prefers-reduced-motion` the cone and grille stay still and only the lamp c
 
 ## Country base
 
-The radio stands on a shallow base cut to the outline of the selected country, with north to the
-back. `pnpm build-country-bases` regenerates `src/data/country-bases.json`, which is bundled, so
+The radio starts on its own. Toggle **Map** in the receiver bar to display a relief table cut to
+the outline of the selected country, with north to the back. The browser remembers your choice.
+The camera intro plays when you turn Map on and skips on reload or with reduced motion enabled.
+
+`pnpm build-country-bases` regenerates `src/data/country-bases.json`, which is bundled, so
 nothing is fetched at runtime. Run it again if the country list changes; it fails if a country has
 no outline. Sources, both in the public domain:
 
