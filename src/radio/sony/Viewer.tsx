@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { buildBase } from './base'
 import { buildSony } from './cabinet'
 import { contactShadow } from './finishes'
 import type { Radio } from '../../hooks/useRadio'
@@ -49,9 +50,10 @@ function showRadio(
     if (node instanceof T.InstancedMesh) node.dispose()
   })
   room.dispose()
-  const { radio, panelControls, cloth } = buildSony()
-  scene.add(radio)
-  // Cache shadows until a physical switch moves.
+  const { radio, panelControls, cloth, wood } = buildSony()
+  const country = buildBase(wood)
+  scene.add(radio, country.base)
+  // Cache shadows until a physical switch moves or the country changes.
   renderer.shadowMap.enabled = true
   renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.needsUpdate = true
@@ -64,8 +66,9 @@ function showRadio(
   const key = new T.DirectionalLight(0xfff2df, 1.75)
   key.position.set(-260, 430, 520)
   key.castShadow = true
-  key.shadow.mapSize.set(1024, 1024)
-  key.shadow.camera = new T.OrthographicCamera(-190, 190, 190, -190, 300, 1100)
+  // Reaches the far corners of the country base at 0.37 mm per texel.
+  key.shadow.mapSize.set(1536, 1152)
+  key.shadow.camera = new T.OrthographicCamera(-285, 285, 190, -250, 300, 1100)
   key.shadow.normalBias = 0.42
   key.shadow.radius = 3
   key.shadow.intensity = 0.65
@@ -91,8 +94,10 @@ function showRadio(
   orbit.rotateSpeed = 0.65
   orbit.zoomSpeed = 0.9
   orbit.minDistance = 345
-  const initial = new T.Vector3(0.485, 0.285, 1).normalize()
+  const initial = new T.Vector3(0.485, 0.5, 1).normalize()
   const fit = 850
+  // Slightly below the cabinet's centre, to frame the radio together with its base.
+  const centre = new T.Vector3(0, -14, 0)
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const levels = { level: 0, bass: 0, mid: 0, treble: 0 }
   let frame = 0
@@ -108,14 +113,15 @@ function showRadio(
     if (animate) panelControls.scale.emissiveIntensity += levels.level * 0.5
     if (bandX !== panelControls.band.position.x || loudnessX !== panelControls.loudness.position.x)
       renderer.shadowMap.needsUpdate = true
+    if (country.show(r.country)) renderer.shadowMap.needsUpdate = true
     const elevation = (camera.position.y - orbit.target.y) / orbit.getDistance()
     // From above or below, the cabinet's diagonal can fill the vertical frame.
     // Reserve clearance for it without cancelling the user's zoom.
     const height = 350 + 115 * T.MathUtils.smoothstep(Math.abs(elevation), 0.02, 0.69)
-    const span = Math.max(height, 451 / camera.aspect)
+    const span = Math.max(height, 480 / camera.aspect)
     camera.fov = 2 * T.MathUtils.radToDeg(Math.atan(span / (2 * fit)))
     camera.updateProjectionMatrix()
-    shadow.material.opacity = T.MathUtils.smoothstep(elevation, 0.005, 0.14)
+    shadow.material.opacity = country.shadow.material.opacity = T.MathUtils.smoothstep(elevation, 0.005, 0.14)
     renderer.render(scene, camera)
     if (animate) invalidate()
   }
@@ -123,8 +129,8 @@ function showRadio(
     if (!frame) frame = requestAnimationFrame(draw)
   }
   function reset() {
-    orbit.target.set(0, 0, 0)
-    camera.position.copy(initial).multiplyScalar(fit)
+    orbit.target.copy(centre)
+    camera.position.copy(initial).multiplyScalar(fit).add(centre)
     orbit.update()
     invalidate()
   }
@@ -185,7 +191,7 @@ function showRadio(
     camera.position.setFromSpherical(p).add(orbit.target)
     orbit.update()
   }
-  camera.position.copy(initial).multiplyScalar(fit)
+  reset()
   orbit.addEventListener('change', invalidate)
   const observer = new ResizeObserver(resize)
   observer.observe(canvas)

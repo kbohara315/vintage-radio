@@ -48,6 +48,24 @@ hidden or the radio is off. Stations with `analyser: true` use the real audio; t
 static, connecting or failed states) use a simulated signal, and the radio at rest when off.
 With `prefers-reduced-motion` the cone and grille stay still and only the lamp changes, slowly.
 
+## Country base
+
+The radio stands on a shallow base cut to the outline of the selected country, with north to the
+back. `pnpm build-country-bases` regenerates `src/data/country-bases.json`, which is bundled, so
+nothing is fetched at runtime. Run it again if the country list changes; it fails if a country has
+no outline. Sources, both in the public domain:
+
+- Outlines: [Natural Earth](https://www.naturalearthdata.com) 1:10m Admin-0 v5.1.2
+  ([terms](https://www.naturalearthdata.com/about/terms-of-use/)), simplified.
+- Relief: [NOAA ETOPO1](https://www.ncei.noaa.gov/products/etopo-global-relief-model) (Amante and
+  Eakins, 2009, doi:10.7289/V5C8276M), averaged to a coarse grid.
+
+The base is decorative. Heights are exaggerated and normalised per country, and countries less than
+40 km across get a generic rise instead of measured relief. Distant parts (Alaska, Hawaii, Svalbard,
+the Canary Islands) are left out so that the main shape stays readable, and archipelagos too sparse
+to show as a group use their largest island. Boundaries follow Natural Earth's de facto view, except
+that Somalia and Cyprus are shown whole and Crimea is part of Ukraine.
+
 ## Keys
 
 Space or P power, B band, ←/→ tune (Shift for a bigger step), `[` / `]` or PageUp/PageDown

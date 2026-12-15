@@ -85,6 +85,7 @@ export function Credits({ stations, country }: { stations: readonly Station[]; c
             offline, the live streams still need a connection.
           </p>
           <p className="credits__note">This independent 3D recreation is based on the Sony ICF-9740W. Tone control requires a stream that supports Web Audio.</p>
+          <p className="credits__note">The base under the radio follows the selected country. Outlines are simplified from <a href="https://www.naturalearthdata.com" {...ext}>Natural Earth</a>; its relief is stylised from NOAA ETOPO1 and is not to scale.</p>
         </div>
         <footer className="credits__foot">
           <DialogClose className="credits__close">Close</DialogClose>

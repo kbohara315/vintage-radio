@@ -315,5 +315,5 @@ export function buildSony() {
   plane(radio, lettering, 43, 10, -110, 76, 54.1)
   const panelControls = controls(radio, steel, dark)
   backPanel(radio, dark, steel)
-  return { radio, panelControls, cloth }
+  return { radio, panelControls, cloth, wood }
 }

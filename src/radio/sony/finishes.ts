@@ -301,3 +301,24 @@ export function contactShadow() {
     c.fillRect(116, 89, 536, 206)
   })
 }
+
+// One pixel per millimetre is plenty for a blur. Points are in shape space, with y up.
+export function baseShadow(w: number, d: number, rings: T.Vector2[][]) {
+  const size: [number, number] = [w + 80, d + 80]
+  const map = texture(...size, (c) => {
+    c.translate(size[0] / 2, size[1] / 2)
+    c.beginPath()
+    for (const ring of rings) {
+      c.moveTo(ring[0].x, -ring[0].y)
+      for (const { x, y } of ring) c.lineTo(x, -y)
+      c.closePath()
+    }
+    c.filter = 'blur(12px)'
+    c.fillStyle = '#2218114d'
+    c.fill('evenodd')
+    c.filter = 'blur(3px)'
+    c.fillStyle = '#1c140e80'
+    c.fill('evenodd')
+  })
+  return { map, size }
+}
