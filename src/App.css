@@ -91,3 +91,33 @@
   right: max(0.6rem, var(--sa-r));
   bottom: max(0.6rem, var(--sa-b));
 }
+
+.room {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: var(--vh);
+  touch-action: none;
+  cursor: grab;
+}
+.stage:has(.room) {
+  --colw: clamp(10.5rem, calc(var(--vw) * .15), 13rem);
+}
+.keyboard-radio {
+  position: absolute;
+  bottom: 1rem;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 90%;
+  gap: 1rem;
+  padding: .8rem;
+  background: #171512;
+  border-radius: .5rem;
+}
+.keyboard-radio:not(:focus-within) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+.keyboard-radio label { display: grid; }
+.keyboard-radio input { accent-color: #daa25e; }
