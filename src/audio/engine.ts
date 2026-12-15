@@ -31,7 +31,11 @@ function softClipCurve(drive: number, size = 1024): Float32Array<ArrayBuffer> {
   return curve
 }
 
-export function createRadioEngine(stations: Station[]): RadioEngine {
+export type Receiver = RadioEngine & {
+  setSound(tone: number, loudness: boolean): void
+}
+
+export function createRadioEngine(stations: Station[]): Receiver {
   // ---- state that exists before any AudioContext ----
   let power = false
   let band: Band = 'FM'
@@ -40,6 +44,19 @@ export function createRadioEngine(stations: Station[]): RadioEngine {
     AM: (BAND_RANGE.AM.min + BAND_RANGE.AM.max) / 2,
   }
   let volume = 0.5
+  let treble = 0.5
+  let loudness = false
+  let toneFilter: BiquadFilterNode
+  let bassFilter: BiquadFilterNode
+
+  function setSound(nextTone: number, boost: boolean) {
+    treble = nextTone
+    loudness = boost
+    if (!ctx) return
+    setParam(toneFilter.gain, (treble - 0.5) * 20, 0.025)
+    setParam(bassFilter.gain, loudness ? 6 : 0, 0.025)
+    applyLevel()
+  }
   let destroyed = false
 
   let tuning: Tuning = { station: null, signal: 0, state: 'idle' }
@@ -394,7 +411,8 @@ export function createRadioEngine(stations: Station[]): RadioEngine {
       if (audio) audio.volume = 0
       if (streamGain && ctx) setParam(streamGain.gain, g, 0.02)
     } else {
-      if (audio) audio.volume = g
+      // Cross-origin streams without Web Audio access can only use element gain.
+      if (audio) audio.volume = Math.min(1, g * (loudness ? 1.35 : 1))
       if (streamGain && ctx) setParam(streamGain.gain, 0, 0.02)
     }
     updateAudioParams()
@@ -623,7 +641,16 @@ export function createRadioEngine(stations: Station[]): RadioEngine {
     volumeGainNode.gain.value = volumeGainValue()
     powerGain = c.createGain()
     powerGain.gain.value = 0
-    dropGain.connect(spHP).connect(spLP).connect(clip).connect(volumeGainNode).connect(powerGain).connect(c.destination)
+    toneFilter = c.createBiquadFilter()
+    toneFilter.type = 'highshelf'
+    toneFilter.frequency.value = 2100
+    toneFilter.gain.value = (treble - 0.5) * 20
+    bassFilter = c.createBiquadFilter()
+    bassFilter.type = 'lowshelf'
+    bassFilter.frequency.value = 200
+    bassFilter.gain.value = loudness ? 6 : 0
+    toneFilter.connect(bassFilter).connect(c.destination)
+    dropGain.connect(spHP).connect(spLP).connect(clip).connect(volumeGainNode).connect(powerGain).connect(toneFilter)
 
     // Static-bus analyser (side branch after the band dropout, before the speaker/volume stage).
     staticAnalyser = c.createAnalyser()
@@ -646,7 +673,7 @@ export function createRadioEngine(stations: Station[]): RadioEngine {
     streamGain.gain.value = 0
     corsSrc.connect(tapAnalyser)
     corsSrc.connect(streamGain)
-    streamGain.connect(c.destination)
+    streamGain.connect(toneFilter)
 
     audibleBand = band
     applyBand()
@@ -913,5 +940,5 @@ export function createRadioEngine(stations: Station[]): RadioEngine {
   computeTuning()
   lastKey = ''
 
-  return { setPower, setBand, setFrequency, setVolume, sfx, readVisual, getTuning, subscribe, destroy }
+  return { setPower, setBand, setFrequency, setVolume, setSound, sfx, readVisual, getTuning, subscribe, destroy }
 }

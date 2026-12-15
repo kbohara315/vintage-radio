@@ -4,8 +4,12 @@ import { useStagePopup } from './stage'
 import './ui.css'
 
 const KEYS: { keys: string[]; does: string }[] = [
+  { keys: ['J', 'L'], does: 'Rotate the radio' },
+  { keys: ['Home'], does: 'Reset view' },
   { keys: ['Space'], does: 'On / off (volume)' },
   { keys: ['B'], does: 'Switch band' },
+  { keys: ['O'], does: 'Loudness' },
+  { keys: [',', '.'], does: 'Tone' },
   { keys: ['←', '→'], does: 'Tune (Shift: big step)' },
   { keys: ['[', ']'], does: 'Previous / next station' },
   { keys: ['↑', '↓'], does: 'Volume' },
@@ -22,6 +26,7 @@ export function KeysHint() {
       </PopoverTrigger>
       <PopoverContent className="keys" ref={popup.contentRef} {...popup.content} sideOffset={8} collisionPadding={8}>
         <PopoverTitle className="keys__title">Keyboard</PopoverTitle>
+        <p className="gestures">Drag knobs up or down, or slide the dial to tune. Tap the bottom knob for power. Drag the cabinet to rotate and pinch to zoom.</p>
         <dl className="keys__list">
           {KEYS.map(({ keys, does }) => (
             <div key={does} className="keys__row">

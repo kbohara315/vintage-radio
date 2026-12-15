@@ -73,7 +73,7 @@ export function Credits({ stations, country }: { stations: readonly Station[]; c
             </ul>
           </section>
           <p className="credits__note">
-            The speaker moves with the real audio for most stations.
+            The grille responds with the real audio for most stations.
             {simulated.length > 0
               ? ` ${list} ${simulated.length === 1 ? "doesn't" : "don't"} allow audio analysis in a browser, so for ${simulated.length === 1 ? 'it' : 'them'} the motion is simulated.`
               : ''}
@@ -84,7 +84,7 @@ export function Credits({ stations, country }: { stations: readonly Station[]; c
             Share → Add to Home Screen. Installed, it opens full screen; the radio and its dial work
             offline, the live streams still need a connection.
           </p>
-          <p className="credits__note">The radio itself, its brand and its look are made up.</p>
+          <p className="credits__note">This independent 3D recreation is based on the Sony ICF-9740W. Tone control requires a stream that supports Web Audio.</p>
         </div>
         <footer className="credits__foot">
           <DialogClose className="credits__close">Close</DialogClose>

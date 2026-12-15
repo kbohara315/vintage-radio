@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { createRadioEngine } from '../audio/engine'
+import { createRadioEngine, type Receiver } from '../audio/engine'
 import {
   DEFAULT_COUNTRY,
   WORLD_COUNTRIES,
@@ -11,7 +11,6 @@ import {
   BAND_RANGE,
   type Band,
   type Station,
-  type RadioEngine,
   type Tuning,
   type Levels,
   type VisualSource,
@@ -41,6 +40,8 @@ export interface RadioState {
   power: boolean
   band: Band
   freq: Record<Band, number>
+  tone: number
+  loudness: boolean
   volume: number
   country: string
 }
@@ -48,8 +49,10 @@ export interface RadioState {
 const DEFAULTS: RadioState = {
   power: false,
   band: 'FM',
-  freq: { FM: 90.2, AM: 760 },
+  freq: { FM: 91.2, AM: 760 },
   volume: 0.6,
+  tone: 0.5,
+  loudness: false,
   country: DEFAULT_COUNTRY,
 }
 // The radio is on exactly while the volume is above zero, so it always starts off, at zero.
@@ -70,7 +73,8 @@ let lastVolume = DEFAULTS.volume
 
 function load(): RadioState {
   const detected = detectTimezoneCountry()
-  const state: RadioState = { ...DEFAULTS, country: detected, freq: { ...DEFAULTS.freq }, volume: START_VOLUME }
+  const initial = getCountry(detected).stations.find(s=>s.band==='FM')
+  const state: RadioState = { ...DEFAULTS, country: detected, freq: { ...DEFAULTS.freq, FM: detected===DEFAULT_COUNTRY?DEFAULTS.freq.FM:initial?.freq??88.5 }, volume: START_VOLUME }
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as unknown
     if (!raw || typeof raw !== 'object') return state
@@ -82,6 +86,8 @@ function load(): RadioState {
         if (typeof f[b] === 'number' && Number.isFinite(f[b])) state.freq[b] = clampFreq(b, f[b])
       }
     }
+    if (typeof r.tone === 'number') state.tone = clamp(r.tone, 0, 1)
+    state.loudness = r.loudness === true
     if (typeof r.volume === 'number' && Number.isFinite(r.volume)) lastVolume = clamp(r.volume, 0, 1) || DEFAULTS.volume
     if (typeof r.country === 'string' && WORLD_COUNTRIES.some((c) => c.code === r.country)) {
       state.country = r.country
@@ -98,7 +104,7 @@ export function useRadio() {
   const initialStations = getCountry(state.country).stations
   const [stationsList, setStationsList] = React.useState<Station[]>(initialStations)
   const stateRef = React.useRef(state)
-  const engineRef = React.useRef<RadioEngine | null>(null)
+  const engineRef = React.useRef<Receiver | null>(null)
   const activeStationsRef = React.useRef<Station[]>([...initialStations])
 
   // One engine per mount. StrictMode safe.
@@ -109,6 +115,7 @@ export function useRadio() {
     engine.setBand(s.band)
     engine.setFrequency(s.freq[s.band])
     engine.setVolume(s.volume)
+    engine.setSound(s.tone, s.loudness)
     const unsubscribe = engine.subscribe(setTuning)
     setTuning(engine.getTuning())
     return () => {
@@ -128,12 +135,14 @@ export function useRadio() {
           freq: state.freq,
           volume: state.volume > 0 ? state.volume : lastVolume,
           country: state.country,
+          tone: state.tone,
+          loudness: state.loudness,
         }),
       )
     } catch {
       // storage unavailable (private mode, quota): not worth failing for
     }
-  }, [state.band, state.freq, state.volume, state.country])
+  }, [state.band, state.freq, state.volume, state.country, state.tone, state.loudness])
 
   const update = React.useCallback((patch: Partial<RadioState>) => {
     stateRef.current = { ...stateRef.current, ...patch }
@@ -200,58 +209,56 @@ export function useRadio() {
     [update, setPower],
   )
 
-  /** Switch active country and update the stations dial. */
-  const setCountry = React.useCallback(
-    async (countryCode: string) => {
-      const s = stateRef.current
-      if (countryCode === s.country && activeStationsRef.current.length > 0) return
+  const setTone = React.useCallback((value: number) => {
+    const tone = clamp(Math.round(value * 100) / 100, 0, 1)
+    update({ tone })
+    engineRef.current?.setSound(tone, stateRef.current.loudness)
+  }, [update])
 
-      // Update country state immediately
-      update({ country: countryCode })
+  const setLoudness = React.useCallback((loudness: boolean) => {
+    if (stateRef.current.loudness === loudness) return
+    update({ loudness })
+    engineRef.current?.sfx('switchClick')
+    engineRef.current?.setSound(stateRef.current.tone, loudness)
+  }, [update])
 
-      // Fetch or retrieve stations
-      const newStations = await fetchCountryStations(countryCode)
-      activeStationsRef.current.length = 0
-      activeStationsRef.current.push(...newStations)
-      setStationsList([...newStations])
-
-      let targetBand = s.band
-      let bandStations = byBand(newStations, targetBand)
-      if (bandStations.length === 0) {
-        targetBand = targetBand === 'FM' ? 'AM' : 'FM'
-        bandStations = byBand(newStations, targetBand)
-      }
-
-      const targetStation = bandStations[0]
-      const nextFreq = targetStation ? targetStation.freq : s.freq[targetBand]
-
-      update({
-        country: countryCode,
-        band: targetBand,
-        freq: { ...s.freq, [targetBand]: nextFreq },
-      })
-
-      const e = engineRef.current
-      e?.sfx('knobTick')
-      if (targetBand !== s.band) e?.setBand(targetBand)
-      e?.setFrequency(nextFreq)
-    },
-    [update],
-  )
-
-  // On mount: ensure initial country has loaded stations if not bundled
-  React.useEffect(() => {
-    if (activeStationsRef.current.length === 0) {
-      fetchCountryStations(state.country).then((st) => {
-        if (st.length > 0) {
-          activeStationsRef.current.length = 0
-          activeStationsRef.current.push(...st)
-          setStationsList([...st])
-          engineRef.current?.setFrequency(stateRef.current.freq[stateRef.current.band])
-        }
-      })
+  const [loadingCountry, setLoadingCountry] = React.useState<string | null>(null)
+  const [countryError, setCountryError] = React.useState('')
+  const request = React.useRef(0)
+  // Keep the current set playing until the chosen country has actually loaded.
+  const setCountry = React.useCallback(async (code: string, restore = false) => {
+    const id = ++request.current
+    setCountryError('')
+    if (code === stateRef.current.country && activeStationsRef.current.length) {
+      setLoadingCountry(null)
+      return true
     }
-  }, [state.country])
+    setLoadingCountry(code)
+    const list = await fetchCountryStations(code)
+    if (id !== request.current) return false
+    setLoadingCountry(null)
+    // The data provider returns Nepal on network failure. Never relabel those streams.
+    if (!list.length || (code !== 'NP' && list === getCountry('NP').stations)) {
+      setCountryError('No stations available. Try again or choose another country.')
+      return false
+    }
+    const s = stateRef.current
+    const band = list.some(st => st.band === s.band) ? s.band : list[0].band
+    const frequency = restore && band === s.band ? s.freq[band] : byBand(list, band)[0].freq
+    activeStationsRef.current.splice(0, activeStationsRef.current.length, ...list)
+    setStationsList([...list])
+    update({ country: code, band, freq: { ...s.freq, [band]: frequency } })
+    const engine = engineRef.current
+    if (band !== s.band) engine?.setBand(band)
+    engine?.setFrequency(frequency)
+    return true
+  }, [update])
+
+  React.useEffect(() => {
+    if (!activeStationsRef.current.length) void setCountry(stateRef.current.country, true)
+    const pending = request
+    return () => { pending.current++ }
+  }, [setCountry])
 
   // Optional GeoIP refinement if no country was explicitly stored by user
   React.useEffect(() => {
@@ -344,6 +351,8 @@ export function useRadio() {
     tuning,
     country: state.country,
     stations: stationsList,
+    loadingCountry,
+    countryError,
     setCountry,
     setPower,
     togglePower,
@@ -351,6 +360,8 @@ export function useRadio() {
     toggleBand,
     setFreq,
     setVolume,
+    setTone,
+    setLoudness,
     nudgeFreq,
     nudgeVolume,
     tick,
@@ -360,3 +371,5 @@ export function useRadio() {
     prevStation,
   }
 }
+
+export type Radio = ReturnType<typeof useRadio>

@@ -1,146 +1,188 @@
 import { useState } from 'react'
-import { StageContext } from './ui/stage'
 import { useShortcut } from '@ui-sdk/react/shortcuts'
-import { BandSwitch } from './controls/BandSwitch'
-import { Knob } from './controls/Knob'
-import { getCountryMeta } from './data/countries'
 import { stationAtDial, useRadio } from './hooks/useRadio'
-import { RadioBody } from './radio/RadioBody'
-import { Scene } from './radio/Scene'
-import { BAND_RANGE } from './types'
+import { getCountryMeta } from './data/countries'
+import Viewer from './radio/sony/Viewer'
+import type { Control } from './radio/sony/interaction'
 import { Credits } from './ui/Credits'
 import { InstallButton } from './ui/InstallButton'
-import { CountrySearchDialog } from './ui/CountrySearchDialog'
-import { StationList } from './ui/StationList'
 import { KeysHint } from './ui/KeysHint'
-import { OnAirCard } from './ui/OnAirCard'
-import { OrientationToggle } from './ui/OrientationToggle'
-import { useOrientation } from './hooks/useOrientation'
+import { formatFreq } from './ui/OnAirCard'
+import { Directory, type Page } from './ui/Directory'
 import './App.css'
 
-/** True when the focused element does not itself use these keys. */
-const focusIsNot = (selector: string) => () => {
-  const el = document.activeElement
-  return !el || !el.closest(selector)
+const icons = {
+  power: 'M12 2v10 M6 5.5a9 9 0 1 0 12 0',
+  previous: 'M5 5v14 M19 5 8 12l11 7z',
+  next: 'M19 5v14 M5 5l11 7-11 7z',
+  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3c-5 4-5 14 0 18 5-4 5-14 0-18',
+  stations: 'M3 6h2m4 0h12M3 12h2m4 0h12M3 18h2m4 0h12',
+  volume: 'M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6 M19 6q6 6 0 12',
+  reset: 'M3 11a9 9 0 1 1 2 7M3 4v7h7',
 }
-const notOnButton = focusIsNot('button, a, summary, [role="switch"], [role="radio"], [role="button"]')
-const notOnArrowUser = focusIsNot('input, select, textarea, [role="radio"], [role="slider"], [role="option"], [role="listbox"]')
+function Icon({ name }: { name: keyof typeof icons }) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={icons[name]} />
+    </svg>
+  )
+}
+
+const shortcutsEnabled = () =>
+  !document.querySelector('dialog[open], [role="dialog"][data-open]') &&
+  !document.activeElement?.closest('input,select,textarea,[contenteditable="true"]')
 
 export default function App() {
   const radio = useRadio()
-  const orientation = useOrientation()
-  // Popups render into the stage so the stage CSS can reach (and rotate) them; see ui/stage.ts.
-  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null)
-  const [countrySearchOpen, setCountrySearchOpen] = useState(false)
-  const { band, freq, power, volume, tuning, country, stations, setCountry } = radio
-  const range = BAND_RANGE[band]
+  const [page, setPage] = useState<Page | null>(null)
+  const [control, showControl] = useState<Control | null>(null)
+  const [resetId, setResetId] = useState(0)
+  const { power, band, freq, tuning, country, stations, volume } = radio
+  const meta = getCountryMeta(country)
   const dial = freq[band]
-  const signal = power ? tuning.signal : 0
   const tuned = stationAtDial(stations, band, dial)
-  const countryData = getCountryMeta(country)
-
-  // Global keys; controls that handle a key themselves are left alone.
-  useShortcut('space', radio.togglePower, { description: 'Power', when: notOnButton })
-  useShortcut('p', radio.togglePower, { description: 'Power' })
-  useShortcut('b', radio.toggleBand, { description: 'Switch band' })
-  useShortcut('left', () => radio.nudgeFreq(-1), { description: 'Tune down', when: notOnArrowUser })
-  useShortcut('right', () => radio.nudgeFreq(1), { description: 'Tune up', when: notOnArrowUser })
-  useShortcut('shift+left', () => radio.nudgeFreq(-10), { description: 'Tune down, big step', when: notOnArrowUser })
-  useShortcut('shift+right', () => radio.nudgeFreq(10), { description: 'Tune up, big step', when: notOnArrowUser })
-  useShortcut(']', radio.nextStation, { description: 'Next station', when: notOnArrowUser })
-  useShortcut('[', radio.prevStation, { description: 'Previous station', when: notOnArrowUser })
-  useShortcut('pagedown', radio.nextStation, { description: 'Next station', when: notOnArrowUser })
-  useShortcut('pageup', radio.prevStation, { description: 'Previous station', when: notOnArrowUser })
-  useShortcut('up', () => radio.nudgeVolume(0.05), { description: 'Volume up', when: notOnArrowUser })
-  useShortcut('down', () => radio.nudgeVolume(-0.05), { description: 'Volume down', when: notOnArrowUser })
-
-  const fmtDial = (v: number) => `${band === 'FM' ? v.toFixed(1) : Math.round(v)} ${range.unit}`
-
+  const locked = power && tuning.signal >= 0.5 ? tuning.station : null
+  const station = power ? locked : tuned
+  const state = !power
+    ? 'Off'
+    : !locked
+      ? 'Static'
+      : tuning.state === 'playing'
+        ? 'Live'
+        : tuning.state === 'failed'
+          ? 'No signal'
+          : 'Connecting'
+  const name =
+    station?.name ??
+    (radio.loadingCountry ? 'Loading stations…' : !power ? 'Radio off' : 'Between stations')
+  const frequency = formatFreq(band, dial)
+  const feedback =
+    control === 'volume'
+      ? 'Volume ' + Math.round(volume * 100) + '%'
+      : control === 'tone'
+        ? 'Tone ' + Math.round(radio.tone * 100) + '%'
+        : control === 'loudness'
+          ? 'Loudness ' + (radio.loudness ? 'on' : 'off')
+          : band + ' ' + frequency
+  function step(forward: boolean) {
+    if (forward) radio.nextStation()
+    else radio.prevStation()
+    if (!power) radio.togglePower()
+  }
+  useShortcut('space', radio.togglePower, {
+    when: () => shortcutsEnabled() && !document.activeElement?.closest('button,a'),
+  })
+  useShortcut('p', radio.togglePower, { when: shortcutsEnabled })
+  useShortcut('b', radio.toggleBand, { when: shortcutsEnabled })
+  useShortcut('o', () => radio.setLoudness(!radio.loudness), { when: shortcutsEnabled })
+  useShortcut(',', () => radio.setTone(radio.tone - 0.05), { when: shortcutsEnabled })
+  useShortcut('.', () => radio.setTone(radio.tone + 0.05), { when: shortcutsEnabled })
+  useShortcut('left', () => radio.nudgeFreq(-1), { when: shortcutsEnabled })
+  useShortcut('right', () => radio.nudgeFreq(1), { when: shortcutsEnabled })
+  useShortcut('shift+left', () => radio.nudgeFreq(-10), { when: shortcutsEnabled })
+  useShortcut('shift+right', () => radio.nudgeFreq(10), { when: shortcutsEnabled })
+  useShortcut('up', () => radio.nudgeVolume(0.05), { when: shortcutsEnabled })
+  useShortcut('down', () => radio.nudgeVolume(-0.05), { when: shortcutsEnabled })
+  useShortcut(']', () => step(true), { when: shortcutsEnabled })
+  useShortcut('[', () => step(false), { when: shortcutsEnabled })
+  useShortcut('pagedown', () => step(true), { when: shortcutsEnabled })
+  useShortcut('pageup', () => step(false), { when: shortcutsEnabled })
   return (
-    <StageContext value={{ container: stageEl, rotated: orientation.rotated }}>
-    <div
-      className="stage"
-      ref={setStageEl}
-      data-rotated={orientation.rotated ? 'true' : undefined}
-      data-wide="true"
-    >
-    <Scene>
-      <main className="app">
-        <div className="app__radio">
-          <RadioBody
-            power={power}
-            band={band}
-            freq={dial}
-            signal={signal}
-            readVisual={radio.readVisual}
-            bandSwitch={<BandSwitch band={band} onChange={radio.setBand} />}
-            volumeKnob={
-              <Knob
-                label="Volume"
-                value={volume}
-                min={0}
-                max={1}
-                step={0.01}
-                largeStep={0.1}
-                sweep={270}
-                formatValue={(v) => `${Math.round(v * 100)}%`}
-                onChange={radio.setVolume}
-                onTick={radio.tick}
-              />
-            }
-            tuningKnob={
-              <Knob
-                label={`Tuning, ${band}`}
-                value={dial}
-                min={range.min}
-                max={range.max}
-                step={range.step}
-                largeStep={range.step * 10}
-                turns={3}
-                momentum
-                formatValue={fmtDial}
-                onChange={radio.setFreq}
-                onTick={radio.tick}
-              />
-            }
-          />
+    <main className="listening">
+      <div className="scene-view">
+        <Viewer receiver={radio} onControl={showControl} resetId={resetId} />
+        {control && <output className="reading">{feedback}</output>}
+      </div>
+      <div className="utilities">
+        <InstallButton />
+        <button aria-label="Reset view" title="Reset view" onClick={() => setResetId((id) => id + 1)}>
+          <Icon name="reset" />
+        </button>
+        <KeysHint />
+        <Credits stations={stations} country={meta} />
+      </div>
+      <div className="receiver-bar" role="group" aria-label="Radio controls">
+        <button
+          className="power"
+          aria-label={power ? 'Turn radio off' : 'Turn radio on'}
+          aria-pressed={power}
+          title="Power"
+          onClick={radio.togglePower}
+        >
+          <Icon name="power" />
+        </button>
+        <button
+          className="seek"
+          aria-label="Previous station"
+          disabled={!stations.length}
+          onClick={() => step(false)}
+        >
+          <Icon name="previous" />
+        </button>
+        <div className="readout" data-lit={power} data-status={state}>
+          <button
+            className="band"
+            title="Switch AM / FM"
+            aria-label={'Switch to ' + (band === 'FM' ? 'AM' : 'FM')}
+            onClick={radio.toggleBand}
+          >
+            {band}
+          </button>
+          <div>
+            <strong
+              aria-live="polite"
+              title={[name, station?.city, station?.genre].filter(Boolean).join(' · ')}
+            >
+              {name}
+            </strong>
+            <small>
+              {frequency} <span>{state}</span>
+            </small>
+          </div>
         </div>
-
-        <div className="app__caption">
-          <OnAirCard
-            power={power}
-            band={band}
-            freq={dial}
-            tuning={tuning}
-            country={countryData}
-            actions={
-              <>
-                <InstallButton />
-                <CountrySearchDialog
-                  open={countrySearchOpen}
-                  onOpenChange={setCountrySearchOpen}
-                  currentCountry={country}
-                  onSelectCountry={setCountry}
-                />
-                <StationList
-                  currentCountry={country}
-                  onOpenCountrySearch={() => setCountrySearchOpen(true)}
-                  stations={stations}
-                  tuned={tuned}
-                  onTune={radio.tuneTo}
-                />
-                <KeysHint />
-                {orientation.relevant && <OrientationToggle rotated={orientation.rotated} onToggle={orientation.toggle} />}
-              </>
-            }
+        <button
+          className="seek"
+          aria-label="Next station"
+          disabled={!stations.length}
+          onClick={() => step(true)}
+        >
+          <Icon name="next" />
+        </button>
+        <label className="level">
+          <Icon name="volume" />
+          <input
+            type="range"
+            aria-label="Volume"
+            min={0}
+            max={100}
+            value={Math.round(volume * 100)}
+            onChange={(e) => radio.setVolume(e.target.valueAsNumber / 100)}
           />
-        </div>
-      </main>
-    </Scene>
-    <div className="app__info">
-      <Credits stations={stations} country={countryData} />
-    </div>
-    </div>
-    </StageContext>
+        </label>
+        <button
+          className="browse country"
+          aria-label={'Change country, ' + meta.name}
+          onClick={() => setPage('Countries')}
+        >
+          <Icon name="globe" />
+          <span>{meta.name}</span>
+        </button>
+        <button className="browse" onClick={() => setPage('Stations')}>
+          <Icon name="stations" />
+          Stations
+        </button>
+      </div>
+      {page && <Directory page={page} radio={radio} onPage={setPage} tuned={tuned} />}
+    </main>
   )
 }
