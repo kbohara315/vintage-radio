@@ -6,6 +6,7 @@
   --rule: #47301b32;
 }
 .listening {
+  position: relative;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -16,7 +17,11 @@
   flex: 1;
   min-height: 0;
   width: 100%;
-  position: relative;
+}
+/* The wrapper frames the radio, but the canvas continues under the controls. */
+.scene-view .sony-viewer {
+  position: absolute;
+  inset: 0;
 }
 .reading {
   position: absolute;
@@ -83,6 +88,7 @@
   overflow: auto;
 }
 .receiver-bar {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;

@@ -128,13 +128,16 @@ function showRadio(
     orbit.update()
     invalidate()
   }
+  const framing = canvas.parentElement!
   function resize() {
     const w = canvas.clientWidth,
-      h = canvas.clientHeight
-    if (!w || !h) return
+      h = canvas.clientHeight,
+      frameHeight = framing.clientHeight
+    if (!w || !h || !frameHeight) return
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     renderer.setSize(w, h, false)
-    camera.aspect = w / h
+    // Keep the default view above the controls and extend its lower edge when zooming.
+    camera.setViewOffset(w, frameHeight, 0, 0, w, h)
     orbit.maxDistance = fit * 2.2
     orbit.update()
     invalidate()
@@ -186,6 +189,7 @@ function showRadio(
   orbit.addEventListener('change', invalidate)
   const observer = new ResizeObserver(resize)
   observer.observe(canvas)
+  observer.observe(framing)
   resize()
   function doubleClick(e: MouseEvent) {
     if (!panel.pick(e)) reset()
