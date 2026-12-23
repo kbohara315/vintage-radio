@@ -85,7 +85,7 @@
   line-height: 1.55;
 }
 .keys {
-  max-height: calc(100dvh - 80px);
+  max-height: var(--available-height, calc(100dvh - 80px));
   overflow: auto;
 }
 .receiver-bar {

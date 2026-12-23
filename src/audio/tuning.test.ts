@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Station } from '../types'
 import {
+  headroom,
   heterodyneAmount,
   heterodyneFreq,
   nearestStation,
@@ -67,6 +68,14 @@ describe('volume / static', () => {
     expect(volumeGain(1)).toBe(1)
     expect(volumeGain(0.5)).toBeCloseTo(0.25)
     expect(volumeGain(2)).toBe(1)
+  })
+  it('makes room for a boost only when it would clip', () => {
+    expect(headroom(1, 0)).toBe(1)
+    expect(headroom(1, -10)).toBe(1)
+    expect(headroom(0, 10)).toBe(1)
+    expect(headroom(0.5, 10)).toBe(1)
+    expect(headroom(1, 6)).toBeCloseTo(0.501, 3)
+    expect(volumeGain(0.8) * 10 ** (10 / 20) * headroom(0.8, 10)).toBeCloseTo(1)
   })
   it('static fades out as the stream fades in', () => {
     expect(staticAmount(0)).toBe(1)

@@ -2,6 +2,12 @@
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
 export async function probe(url, timeoutMs = 10000) {
+  // One retry on a timeout, socket error or 5xx, so a hiccup does not drop a station.
+  const r = await probeOnce(url, timeoutMs)
+  return r.status === 0 || r.status >= 500 ? probeOnce(url, timeoutMs) : r
+}
+
+async function probeOnce(url, timeoutMs) {
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), timeoutMs)
   try {
@@ -13,12 +19,13 @@ export async function probe(url, timeoutMs = 10000) {
     const type = (res.headers.get('content-type') || '').toLowerCase()
     const finalUrl = res.url || url
     let ok = res.status === 200 && (type.startsWith('audio/') || type.startsWith('application/ogg'))
+    if (/mpegurl|scpls/.test(type)) ok = false // a playlist file, which <audio> cannot play
     if (ok && !finalUrl.startsWith('https://')) ok = false
     // Read at most one chunk to prove bytes flow, then drop the connection.
     if (ok && res.body) {
       const reader = res.body.getReader()
-      const first = await reader.read().catch(() => null)
-      if (!first || !first.value || first.value.length === 0) ok = false
+      const first = await reader.read()
+      if (!first.value || first.value.length === 0) ok = false
     }
     ctl.abort()
     return { ok, status: res.status, type, finalUrl }
@@ -36,7 +43,7 @@ const CORS_ORIGIN = 'http://localhost:5173'
  * can analyse) a stream: every hop (each redirect AND the final response) must carry exactly one
  * Access-Control-Allow-Origin equal to "*" or the page origin. fetch() joins duplicate headers
  * with ", " like the browser does, so "*, *" correctly fails. Bodies are aborted immediately.
- * Returns { analyser, reason, hops }.
+ * Returns { analyser, reason, hops }, plus transient: true after a transport error or 5xx.
  */
 export async function probeCors(url, timeoutMs = 12000) {
   // One retry on transport errors (timeouts / resets) so a slow server is not mistaken for "no CORS".
@@ -60,19 +67,19 @@ async function probeCorsOnce(url, timeoutMs) {
       const acao = res.headers.get('access-control-allow-origin')
       hops.push({ status: res.status, acao })
       if (acao !== '*' && acao !== CORS_ORIGIN) {
-        return { analyser: false, reason: `hop ${i} status ${res.status} ACAO=${JSON.stringify(acao)}`, hops }
+        return { analyser: false, reason: `hop ${i} status ${res.status} ACAO=${JSON.stringify(acao)}`, hops, transient: res.status >= 500 }
       }
       const loc = res.headers.get('location')
       if (res.status >= 300 && res.status < 400 && loc) {
         url = new URL(loc, url).href
         continue
       }
-      if (res.status !== 200 && res.status !== 206) return { analyser: false, reason: `status ${res.status}`, hops }
+      if (res.status !== 200 && res.status !== 206) return { analyser: false, reason: `status ${res.status}`, hops, transient: res.status >= 500 }
       return { analyser: true, reason: 'ok', hops }
     }
     return { analyser: false, reason: 'too many redirects', hops }
   } catch (e) {
-    return { analyser: false, reason: String(e?.cause?.code || e?.name || e), hops }
+    return { analyser: false, reason: String(e?.cause?.code || e?.name || e), hops, transient: true }
   } finally {
     clearTimeout(timer)
     ctl.abort()

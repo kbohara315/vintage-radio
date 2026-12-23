@@ -6,7 +6,7 @@ import {
   fetchCountryStations,
   getCountry,
 } from '../data/countries'
-import { detectTimezoneCountry, fetchGeoIpCountry } from '../data/geo'
+import { detectTimezoneCountry } from '../data/geo'
 import {
   BAND_RANGE,
   type Band,
@@ -107,24 +107,6 @@ export function useRadio() {
   const engineRef = React.useRef<Receiver | null>(null)
   const activeStationsRef = React.useRef<Station[]>([...initialStations])
 
-  // One engine per mount. StrictMode safe.
-  React.useEffect(() => {
-    const engine = createRadioEngine(activeStationsRef.current)
-    engineRef.current = engine
-    const s = stateRef.current
-    engine.setBand(s.band)
-    engine.setFrequency(s.freq[s.band])
-    engine.setVolume(s.volume)
-    engine.setSound(s.tone, s.loudness)
-    const unsubscribe = engine.subscribe(setTuning)
-    setTuning(engine.getTuning())
-    return () => {
-      unsubscribe()
-      engine.destroy()
-      engineRef.current = null
-    }
-  }, [])
-
   // Persist everything except power.
   React.useEffect(() => {
     try {
@@ -209,6 +191,27 @@ export function useRadio() {
     [update, setPower],
   )
 
+  // One engine per mount. StrictMode safe.
+  React.useEffect(() => {
+    // Something outside the app paused the stream: turn the knob to Off, unless this engine is gone.
+    const engine: Receiver = createRadioEngine(activeStationsRef.current, () => {
+      if (engineRef.current === engine) setVolume(0)
+    })
+    engineRef.current = engine
+    const s = stateRef.current
+    engine.setBand(s.band)
+    engine.setFrequency(s.freq[s.band])
+    engine.setVolume(s.volume)
+    engine.setSound(s.tone, s.loudness)
+    const unsubscribe = engine.subscribe(setTuning)
+    setTuning(engine.getTuning())
+    return () => {
+      unsubscribe()
+      engine.destroy()
+      engineRef.current = null
+    }
+  }, [setVolume])
+
   const setTone = React.useCallback((value: number) => {
     const tone = clamp(Math.round(value * 100) / 100, 0, 1)
     update({ tone })
@@ -237,8 +240,7 @@ export function useRadio() {
     const list = await fetchCountryStations(code)
     if (id !== request.current) return false
     setLoadingCountry(null)
-    // The data provider returns Nepal on network failure. Never relabel those streams.
-    if (!list.length || (code !== 'NP' && list === getCountry('NP').stations)) {
+    if (!list.length) {
       setCountryError('No stations available. Try again or choose another country.')
       return false
     }
@@ -258,23 +260,6 @@ export function useRadio() {
     if (!activeStationsRef.current.length) void setCountry(stateRef.current.country, true)
     const pending = request
     return () => { pending.current++ }
-  }, [setCountry])
-
-  // Optional GeoIP refinement if no country was explicitly stored by user
-  React.useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY)
-      const hasSavedCountry = raw && typeof JSON.parse(raw)?.country === 'string'
-      if (!hasSavedCountry) {
-        fetchGeoIpCountry().then((geoCode) => {
-          if (geoCode && geoCode !== stateRef.current.country) {
-            setCountry(geoCode)
-          }
-        })
-      }
-    } catch {
-      // ignore
-    }
   }, [setCountry])
 
   /** Space / P: mute to zero, or bring the volume back to where it was. */

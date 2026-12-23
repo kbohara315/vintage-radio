@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { CONTINENTS, WORLD_COUNTRIES, getCountryMeta } from '../data/countries'
 import type { Radio } from '../hooks/useRadio'
 import type { Station } from '../types'
@@ -32,7 +32,8 @@ export function Directory({ radio, page, onPage, tuned }: Props) {
   const stations = radio.stations.filter((s) =>
     [s.name, s.freq, s.band, s.city, s.genre].join(' ').toLowerCase().includes(q),
   )
-  useEffect(() => {
+  // Layout effect: close() must run while the dialog is still attached, so focus returns to the opener.
+  useLayoutEffect(() => {
     const dialog = modal.current!
     dialog.showModal()
     return () => dialog.close()

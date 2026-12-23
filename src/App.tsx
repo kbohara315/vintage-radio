@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useShortcut } from '@ui-sdk/react/shortcuts'
 import { stationAtDial, useRadio } from './hooks/useRadio'
 import { getCountryMeta } from './data/countries'
@@ -41,7 +41,9 @@ function Icon({ name }: { name: keyof typeof icons }) {
 
 const shortcutsEnabled = () =>
   !document.querySelector('dialog[open], [role="dialog"][data-open]') &&
-  !document.activeElement?.closest('input,select,textarea,[contenteditable="true"]')
+  !document.activeElement?.closest('input:not([type="range"]),select,textarea,[contenteditable="true"]')
+// A focused slider keeps the arrows and PageUp/PageDown for itself.
+const arrowsEnabled = () => shortcutsEnabled() && !document.activeElement?.matches('input[type="range"]')
 
 const sceneKey = 'vintage-radio:scene'
 function loadTable() {
@@ -106,16 +108,32 @@ export default function App() {
   useShortcut('o', () => radio.setLoudness(!radio.loudness), { when: shortcutsEnabled })
   useShortcut(',', () => radio.setTone(radio.tone - 0.05), { when: shortcutsEnabled })
   useShortcut('.', () => radio.setTone(radio.tone + 0.05), { when: shortcutsEnabled })
-  useShortcut('left', () => radio.nudgeFreq(-1), { when: shortcutsEnabled })
-  useShortcut('right', () => radio.nudgeFreq(1), { when: shortcutsEnabled })
-  useShortcut('shift+left', () => radio.nudgeFreq(-10), { when: shortcutsEnabled })
-  useShortcut('shift+right', () => radio.nudgeFreq(10), { when: shortcutsEnabled })
-  useShortcut('up', () => radio.nudgeVolume(0.05), { when: shortcutsEnabled })
-  useShortcut('down', () => radio.nudgeVolume(-0.05), { when: shortcutsEnabled })
+  useShortcut('left', () => radio.nudgeFreq(-1), { when: arrowsEnabled })
+  useShortcut('right', () => radio.nudgeFreq(1), { when: arrowsEnabled })
+  useShortcut('shift+left', () => radio.nudgeFreq(-10), { when: arrowsEnabled })
+  useShortcut('shift+right', () => radio.nudgeFreq(10), { when: arrowsEnabled })
+  useShortcut('up', () => radio.nudgeVolume(0.05), { when: arrowsEnabled })
+  useShortcut('down', () => radio.nudgeVolume(-0.05), { when: arrowsEnabled })
   useShortcut(']', () => step(true), { when: shortcutsEnabled })
   useShortcut('[', () => step(false), { when: shortcutsEnabled })
-  useShortcut('pagedown', () => step(true), { when: shortcutsEnabled })
-  useShortcut('pageup', () => step(false), { when: shortcutsEnabled })
+  useShortcut('pagedown', () => step(true), { when: arrowsEnabled })
+  useShortcut('pageup', () => step(false), { when: arrowsEnabled })
+  const { nudgeFreq, nudgeVolume } = radio
+  useEffect(() => {
+    // useShortcut ignores event.repeat, so holding an arrow is handled here.
+    function repeat(e: KeyboardEvent) {
+      if (!e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !arrowsEnabled()) return
+      const steps = e.shiftKey ? 10 : 1
+      if (e.key === 'ArrowLeft') nudgeFreq(-steps)
+      else if (e.key === 'ArrowRight') nudgeFreq(steps)
+      else if (e.key === 'ArrowUp' && !e.shiftKey) nudgeVolume(0.05)
+      else if (e.key === 'ArrowDown' && !e.shiftKey) nudgeVolume(-0.05)
+      else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', repeat)
+    return () => window.removeEventListener('keydown', repeat)
+  }, [nudgeFreq, nudgeVolume])
   return (
     <main className="listening">
       <div className="scene-view">

@@ -1,14 +1,5 @@
 [
   {
-    "id": "fm-napho-radio-fm",
-    "name": "Napho Radio FM",
-    "band": "FM",
-    "freq": 88.3,
-    "streamUrl": "https://radio11.plathong.net/7136/;stream.mp3",
-    "analyser": true,
-    "sourceUrl": "http://naphoradio.com/"
-  },
-  {
     "id": "fm-ujyaalo-network",
     "name": "Ujyaalo Network",
     "band": "FM",

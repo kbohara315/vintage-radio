@@ -2,7 +2,7 @@ import { N_BARS } from '../types'
 import type { Band, Levels, PlayState, RadioEngine, SfxName, Station, Tuning, VisualSource } from '../types'
 import { BAND_RANGE } from '../types'
 import { createFallbackSignal, type FallbackSignal, type SignalFrame } from './visualizer'
-import { heterodyneAmount, heterodyneFreq, nearestStation, signalFromDistance, staticAmount, volumeGain } from './tuning'
+import { headroom, heterodyneAmount, heterodyneFreq, nearestStation, signalFromDistance, staticAmount, volumeGain } from './tuning'
 
 const UNLOAD_DELAY_MS = 1500
 const BAND_DROPOUT_MS = 120
@@ -10,6 +10,10 @@ const MOD_INTERVAL_MS = 90
 const LOCK_DEBOUNCE_MS = 350
 const CONNECT_TIMEOUT_MS = 12000
 const RETRY_DELAY_MS = 8000
+const RETRY_MAX_MS = 60000
+const STABLE_PLAY_MS = 30000
+const SUSPEND_DELAY_MS = 1500
+const GESTURES = ['pointerup', 'touchend', 'keydown'] as const
 const FADE_INTERVAL_MS = 50
 const POWER_OFF_MS = 160
 const ZERO_LIMIT_MS = 2000
@@ -35,7 +39,7 @@ export type Receiver = RadioEngine & {
   setSound(tone: number, loudness: boolean): void
 }
 
-export function createRadioEngine(stations: Station[]): Receiver {
+export function createRadioEngine(stations: Station[], onPaused: () => void = () => {}): Receiver {
   // ---- state that exists before any AudioContext ----
   let power = false
   let band: Band = 'FM'
@@ -48,13 +52,16 @@ export function createRadioEngine(stations: Station[]): Receiver {
   let loudness = false
   let toneFilter: BiquadFilterNode
   let bassFilter: BiquadFilterNode
+  let output: GainNode
+  const toneDb = () => (treble - 0.5) * 20
+  const bassDb = () => (loudness ? 6 : 0)
 
   function setSound(nextTone: number, boost: boolean) {
     treble = nextTone
     loudness = boost
     if (!ctx) return
-    setParam(toneFilter.gain, (treble - 0.5) * 20, 0.025)
-    setParam(bassFilter.gain, loudness ? 6 : 0, 0.025)
+    setParam(toneFilter.gain, toneDb(), 0.025)
+    setParam(bassFilter.gain, bassDb(), 0.025)
     applyLevel()
   }
   let destroyed = false
@@ -77,6 +84,8 @@ export function createRadioEngine(stations: Station[]): Receiver {
   let connState: PlayState = 'idle'
   let loadToken = 0
   let retries = 0
+  let playedMs = 0 // time the current load has actually spent playing
+  let playingSince: number | null = null
   let blocked = false // play() was refused (autoplay policy); retry on the next user gesture
   let level = 0 // audible stream level 0..1 (fade), drives audio.volume and the static
   let lockTimer: ReturnType<typeof setTimeout> | null = null
@@ -86,6 +95,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let pauseTimer: ReturnType<typeof setTimeout> | null = null
   let bandTimer: ReturnType<typeof setTimeout> | null = null
+  let suspendTimer: ReturnType<typeof setTimeout> | null = null
   let modTimer: ReturnType<typeof setInterval> | null = null
   let fadeTimer: ReturnType<typeof setInterval> | null = null
   let lastFadeAt = 0
@@ -129,6 +139,8 @@ export function createRadioEngine(stations: Station[]): Receiver {
   let audibleBand: Band = 'FM'
 
   const volumeGainValue = () => volumeGain(volume)
+  // The two shelves boost different ranges, so the larger one sets the peak.
+  const outputGain = () => headroom(volume, Math.max(toneDb(), bassDb()))
 
   // ---------------------------------------------------------------- tuning
   const lockMatches = () => !!locked && locked === tuning.station
@@ -176,8 +188,11 @@ export function createRadioEngine(stations: Station[]): Receiver {
     const markPlaying = () => {
       if (!current()) return
       everPlayed = true
+      // Only now is CORS the culprit: a server that was down fails both ways and deserves a fresh try.
+      if (kind === 'plain' && locked?.analyser) noAnalysis.add(locked.id)
       if (connState !== 'playing') {
         connState = 'playing'
+        playingSince = performance.now()
         connectTimer = clearT(connectTimer)
         retryTimer = clearT(retryTimer)
         if (kind === 'cors') startZeroDetector()
@@ -188,6 +203,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
     const markWaiting = () => {
       if (!current() || connState !== 'playing') return
       connState = 'connecting'
+      bankPlayed()
       armConnectTimeout()
       tickFade()
       notifyIfChanged()
@@ -198,11 +214,18 @@ export function createRadioEngine(stations: Station[]): Receiver {
     })
     el.addEventListener('waiting', markWaiting)
     el.addEventListener('stalled', markWaiting)
+    // A live stream never ends on purpose: the server closed it. `el.ended` rejects a stale event.
+    el.addEventListener('ended', () => {
+      if (current() && el.ended) fail()
+    })
+    // Events are queued: after our own pause()/src change, play() has already cleared `paused`.
+    el.addEventListener('pause', () => {
+      if (current() && el.paused && !el.ended) onPaused()
+    })
     el.addEventListener('error', () => {
       if (!current()) return
       if (kind === 'cors' && !everPlayed && locked) {
         // The browser refused the CORS load: retry at once on the plain element (no 8 s wait).
-        noAnalysis.add(locked.id)
         startLoad(locked, true)
         return
       }
@@ -296,6 +319,8 @@ export function createRadioEngine(stations: Station[]): Receiver {
     const el = useCors ? corsEl! : ensureAudio()
     mode = useCors ? 'cors' : 'plain'
     everPlayed = false
+    playedMs = 0
+    playingSince = null
     locked = station
     hasSrc = true
     connState = 'connecting'
@@ -320,18 +345,44 @@ export function createRadioEngine(stations: Station[]): Receiver {
     notifyIfChanged()
   }
 
+  function bankPlayed() {
+    if (playingSince !== null) playedMs += performance.now() - playingSince
+    playingSince = null
+  }
+
+  function armRetry(station: Station, delay: number) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      if (!power || locked !== station || connState !== 'failed') return
+      if (tuning.station === station) startLoad(station)
+      else armRetry(station, delay) // dial briefly off it; unload() cancels this if the user really left
+    }, delay)
+  }
+
+  /** Network is back: do not sit out the backoff. */
+  function onOnline() {
+    if (!power || !locked || tuning.station !== locked || connState !== 'failed') return
+    retryTimer = clearT(retryTimer)
+    startLoad(locked)
+  }
+
+  /** A touch drag is not an activation until the finger lifts: recover what was refused then. */
+  function onGesture() {
+    if (!power || destroyed || !ctx) return
+    const asleep = ctx.state !== 'running'
+    if (asleep) ctx.resume().catch(() => {})
+    if (asleep || blocked) unlockForIOS()
+    retryIfBlocked()
+  }
+
   function fail() {
     const station = locked
     connState = 'failed'
     dropConnection() // free the connection; static stays at full volume
     retryTimer = clearT(retryTimer)
-    if (station && retries < 1) {
-      retries++
-      retryTimer = setTimeout(() => {
-        retryTimer = null
-        if (power && locked === station && tuning.station === station && connState === 'failed') startLoad(station)
-      }, RETRY_DELAY_MS)
-    }
+    bankPlayed()
+    if (playedMs >= STABLE_PLAY_MS) retries = 0
+    if (station) armRetry(station, Math.min(RETRY_MAX_MS, RETRY_DELAY_MS * 2 ** retries++))
     tickFade()
     notifyIfChanged()
   }
@@ -407,6 +458,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
 
   function applyLevel() {
     const g = Math.min(1, Math.max(0, volumeGainValue() * level))
+    if (ctx) setParam(output.gain, outputGain(), 0.02)
     if (mode === 'cors') {
       if (audio) audio.volume = 0
       if (streamGain && ctx) setParam(streamGain.gain, g, 0.02)
@@ -474,7 +526,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
   function startMod() {
     if (modTimer) return
     modTimer = setInterval(() => {
-      if (!ctx || !power) return
+      if (!ctx || !power || ctx.state !== 'running') return
       const now = ctx.currentTime
       if (audibleBand === 'AM') {
         setParam(staticMod.gain, 0.5 + Math.random() * 0.5, 0.03)
@@ -488,6 +540,15 @@ export function createRadioEngine(stations: Station[]): Receiver {
   function stopMod() {
     if (modTimer) clearInterval(modTimer)
     modTimer = null
+  }
+
+  /** Let the click and fade finish, then stop the audio hardware while the radio is off. */
+  function armSuspend() {
+    suspendTimer = clearT(suspendTimer)
+    suspendTimer = setTimeout(() => {
+      suspendTimer = null
+      if (!power) ctx?.suspend().catch(() => {})
+    }, SUSPEND_DELAY_MS)
   }
 
   // ---------------------------------------------------------------- synth helpers (all route to a given destination)
@@ -561,7 +622,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
     const silent =
       'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='
     for (const el of [corsEl, ensureAudio()]) {
-      if (!el || el.src) continue
+      if (!el || (el.src && el.src !== silent)) continue // replay a refused silent clip
       el.src = silent
       el.play().catch(() => {})
     }
@@ -644,12 +705,14 @@ export function createRadioEngine(stations: Station[]): Receiver {
     toneFilter = c.createBiquadFilter()
     toneFilter.type = 'highshelf'
     toneFilter.frequency.value = 2100
-    toneFilter.gain.value = (treble - 0.5) * 20
+    toneFilter.gain.value = toneDb()
     bassFilter = c.createBiquadFilter()
     bassFilter.type = 'lowshelf'
     bassFilter.frequency.value = 200
-    bassFilter.gain.value = loudness ? 6 : 0
-    toneFilter.connect(bassFilter).connect(c.destination)
+    bassFilter.gain.value = bassDb()
+    output = c.createGain()
+    output.gain.value = outputGain()
+    toneFilter.connect(bassFilter).connect(output).connect(c.destination)
     dropGain.connect(spHP).connect(spLP).connect(clip).connect(volumeGainNode).connect(powerGain).connect(toneFilter)
 
     // Static-bus analyser (side branch after the band dropout, before the speaker/volume stage).
@@ -785,6 +848,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
     if (destroyed || on === power) return
     power = on
     if (on) {
+      suspendTimer = clearT(suspendTimer)
       const c = ensureContext()
       if (!c) {
         power = false
@@ -818,6 +882,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
         powerGain.gain.setValueAtTime(powerGain.gain.value, t)
         powerGain.gain.setTargetAtTime(0, t, 0.04)
         stopMod()
+        armSuspend()
       }
       // fade the stream out, then really close the connection
       tickFade()
@@ -874,6 +939,7 @@ export function createRadioEngine(stations: Station[]): Receiver {
   function sfx(name: SfxName) {
     const c = ensureContext()
     if (!c) return
+    if (!power) armSuspend()
     retryIfBlocked()
     const t = c.currentTime
     const out = c.destination
@@ -926,7 +992,9 @@ export function createRadioEngine(stations: Station[]): Receiver {
     if (destroyed) return
     destroyed = true
     stopMod()
-    for (const t of [lockTimer, unloadTimer, connectTimer, retryTimer, pauseTimer, bandTimer]) if (t) clearTimeout(t)
+    for (const t of [lockTimer, unloadTimer, connectTimer, retryTimer, pauseTimer, bandTimer, suspendTimer]) if (t) clearTimeout(t)
+    window.removeEventListener('online', onOnline)
+    for (const type of GESTURES) window.removeEventListener(type, onGesture, true)
     if (fadeTimer) clearInterval(fadeTimer)
     fadeTimer = null
     dropConnection() // pauses and unloads both elements
@@ -939,6 +1007,8 @@ export function createRadioEngine(stations: Station[]): Receiver {
 
   computeTuning()
   lastKey = ''
+  window.addEventListener('online', onOnline)
+  for (const type of GESTURES) window.addEventListener(type, onGesture, true)
 
   return { setPower, setBand, setFrequency, setVolume, setSound, sfx, readVisual, getTuning, subscribe, destroy }
 }

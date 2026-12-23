@@ -9,21 +9,19 @@ import {
 } from '@ui-sdk/react/dialog'
 import type { Station } from '../types'
 import { formatFreq } from './OnAirCard'
-import { useStageContainer } from './stage'
 import './ui.css'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' } as const
 
 /** "About / Credits" button plus a dialog that credits the stream sources. */
 export function Credits({ stations, country }: { stations: readonly Station[]; country?: { name: string; flag: string } }) {
-  const container = useStageContainer()
   const simulated = stations.filter((s) => !s.analyser).map((s) => s.name)
   const list =
     simulated.length <= 2
       ? simulated.join(' and ')
       : `${simulated.slice(0, -1).join(', ')} and ${simulated[simulated.length - 1]}`
   return (
-    <Dialog container={container}>
+    <Dialog>
       <DialogTrigger className="credits-btn" aria-label="About and credits">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="9.5" />

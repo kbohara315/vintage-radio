@@ -1,15 +1,17 @@
 # Vintage Radio — build spec
 
-> **SUPERSEDED (music parts).** The app now plays LIVE Nepali radio streams. Wherever this file
-> mentions bundled music, playlists, tracks, licences, or `getLevels`, ignore it.
-> `src/types.ts` is the current contract. The look, the controls and the layout below still apply.
+> **SUPERSEDED (music and look).** The app plays LIVE radio streams, on a 3D Sony ICF-9740W drawn
+> with three.js (`src/radio/sony/`). Ignore bundled music, playlists, tracks, licences and
+> `getLevels`, and read the "Pensonic" look and the on-air card below as history. The behaviour
+> still applies. `src/types.ts` is the current contract.
 
 A web page showing one old portable transistor radio that really works: power it on, turn the
 tuning knob across the dial, hear static between stations and music fading in at each one, switch
 AM/FM, turn the volume. The radio's own parts react to the sound (the visualizer).
 
 Stack: Vite + React 19 + TypeScript, pnpm. `@ui-sdk/react` + `@ui-sdk/core` 0.1.0-beta.3 for the
-interactive controls. Web Audio API for all sound. No other runtime dependencies.
+popovers, dialogs and shortcuts. three.js for the radio. Web Audio API for all sound. No other runtime
+dependencies.
 
 ## Reference look (a photo of a black "Pensonic" portable radio)
 
@@ -56,27 +58,14 @@ Everything is drawn in code (SVG/CSS). No photos, no external images or fonts fr
 
 ## Contracts
 
-`src/types.ts` is the single source of truth — read it first, do not edit it.
+`src/types.ts` is the single source of truth: read it first.
 
-File ownership (only touch your own files):
-
-| Owner | Files |
-|---|---|
-| Audio | `src/audio/**`, `src/data/**`, `scripts/**`, `public/music/**`, `package.json` (deps/scripts only) |
-| Body | `src/radio/**` |
-| Controls+App | `src/controls/**`, `src/ui/**`, `src/hooks/**`, `src/App.tsx`, `src/App.css`, `src/index.css`, `src/main.tsx`, `index.html`, delete `src/assets`, `public/icons.svg` |
-
-Module exports the others rely on:
-
-- `src/audio/engine.ts` → `export function createRadioEngine(stations: Station[]): RadioEngine`
-  (no AudioContext is created until the first `setPower(true)` / `sfx()` call)
-- `src/data/stations.ts` → `export const stations: Station[]`
-- `src/radio/RadioBody.tsx` → `export function RadioBody(props: RadioBodyProps)`
-- `src/radio/Scene.tsx` → `export function Scene(props: { children: React.ReactNode })`
-  (full-viewport backdrop + ground; children are centred on the ground)
-- `src/controls/Knob.tsx`, `PowerSwitch.tsx`, `BandSwitch.tsx` — each control fills 100% of the
-  slot box the body gives it and draws its own visuals.
-
-Sizing: `RadioBody` root sets `container-type: inline-size`; all its inner sizes use `cqw` so the
-whole radio scales from its width. Knob slots are square, roughly 13cqw. The power and band
-switch slots are small horizontal rectangles (about 9cqw × 3.5cqw).
+- `src/audio/engine.ts`: `createRadioEngine(stations, onPaused?)`. No AudioContext is created until
+  the first `setPower(true)` / `sfx()` call. `onPaused` fires when something outside the app pauses
+  the stream; the radio then turns off.
+- `src/hooks/useRadio.ts`: `useRadio()`, the only owner of the engine and of the saved state.
+- `src/data/countries.ts`: bundled stations (`countries.json`) and `fetchCountryStations(code)` for
+  the other countries, which returns `[]` if nothing could be loaded.
+- `src/data/stationName.ts`: name parsing shared by the app and `scripts/`.
+- `src/radio/sony/Viewer.tsx`: the 3D scene. The country relief (`base.ts`) loads on first use.
+- `public/sw.js`: offline shell. It never touches cross-origin requests, so never a live stream.

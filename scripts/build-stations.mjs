@@ -1,8 +1,9 @@
 // Builds src/data/stations.json from Radio Browser (+ Hamro Patro for FM frequency / city lookup).
 // Usage: node scripts/build-stations.mjs [--refresh]   (raw responses are cached in scripts/.cache)
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { dialFreq, nameKey } from '../src/data/stationName.ts'
+import { cached, checkStationList, radioBrowser, readList, tooFew, writeAtomic } from './data.mjs'
 import { probe, probeCors, pool } from './probe.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -17,20 +18,7 @@ const FM_MIN_GAP = 0.4
 const AM_MIN = 560
 const AM_MAX = 1560
 
-async function cached(name, url, headers) {
-  const file = join(cacheDir, name)
-  if (!refresh) {
-    try { return await readFile(file, 'utf8') } catch {}
-  }
-  const res = await fetch(url, { headers })
-  if (!res.ok) throw new Error(`${url} -> ${res.status}`)
-  const text = await res.text()
-  await mkdir(cacheDir, { recursive: true })
-  await writeFile(file, text)
-  return text
-}
-
-// The name normaliser below strips 'radio'/'nepal', so these exact names never match the Hamro Patro
+// hpKey below strips 'radio'/'nepal', so these exact names never match the Hamro Patro
 // list. Frequencies are the ones shown for the same stations at hamropatro.com/radio.
 const FREQ_OVERRIDES = {
   'radio nepal': 100.0,
@@ -38,23 +26,32 @@ const FREQ_OVERRIDES = {
   'radio audio': 106.3,
 }
 
-const norm = (s) =>
-  s.toLowerCase().replace(/\d+(\.\d+)?\s*(mhz|fm)?/g, ' ').replace(/\b(fm|radio|mhz|online|network|nepal)\b/g, ' ').replace(/[^a-z]+/g, '')
+// Hamro Patro spells the same station with and without these words.
+const hpKey = (s) => nameKey(s.replace(/\b(fm|radio|mhz|online|network|nepal)\b/gi, ' '))
 
 const inFm = (f) => Number.isFinite(f) && f >= 88 && f <= 108
 
 // ---- sources
 const rb = JSON.parse(
-  await cached('radio-browser-NP.json',
-    'https://de1.api.radio-browser.info/json/stations/bycountrycodeexact/NP?hidebroken=true&order=votes&reverse=true',
-    { 'User-Agent': UA }),
+  await cached(
+    join(cacheDir, 'radio-browser-NP.json'),
+    radioBrowser('/json/stations/bycountrycodeexact/NP?hidebroken=true&order=votes&reverse=true'),
+    { 'User-Agent': UA },
+    refresh,
+    checkStationList,
+  ),
 )
-const hpHtml = await cached('hamropatro-radio.html', 'https://www.hamropatro.com/radio', { 'User-Agent': 'Mozilla/5.0' })
+const hpHtml = await cached(
+  join(cacheDir, 'hamropatro-radio.html'),
+  ['https://www.hamropatro.com/radio'],
+  { 'User-Agent': 'Mozilla/5.0' },
+  refresh,
+)
 
 const hp = new Map() // normalised name -> { freq, city }
 for (const m of hpHtml.matchAll(/"name":"([^"]*)","address":"([^"]*)","icon":"[^"]*","frequency":"([^"]*)"/g)) {
   const f = parseFloat(m[3])
-  const key = norm(m[1])
+  const key = hpKey(m[1])
   if (!key || hp.has(key)) continue
   let city = m[2].split(',')[0].replace(/\s*-\s*\d+.*$/, '').replace(/\(.*$/, '').trim()
   if (/kathamandu/i.test(city)) city = 'Kathmandu'
@@ -67,9 +64,11 @@ console.log(`Radio Browser: ${rb.length} stations, Hamro Patro: ${hp.size} entri
 const seen = new Set()
 const cands = []
 for (const s of rb) {
+  // Napho Radio is a Thai station (Sakon Nakhon) listed under NP by mistake.
+  if (/napho/i.test(s.name)) continue
   // hamropatro.com's stream proxy answers other websites with a 403 (verified in Chrome: blocked), so skip it.
   if (/(^|\.)hamropatro\.com/i.test(new URL(s.url_resolved).hostname)) continue
-  const key = norm(s.name) || s.name.toLowerCase()
+  const key = nameKey(s.name) || s.name.toLowerCase()
   const streamKey = s.url_resolved.replace(/^https?:\/\//, '').replace(/[?;&].*$/, '')
   if (seen.has(key) || seen.has(streamKey)) continue // duplicate listing of the same station (the higher-voted one comes first)
   seen.add(key)
@@ -94,14 +93,6 @@ for (const p of probed) console.log(`${p.url ? 'ok  ' : 'FAIL'} ${p.s.name.padEn
 const alive = probed.filter((p) => p.url)
 
 // ---- metadata
-function freqOf(name) {
-  const m = name.match(/(\d{2,3}(?:\.\d+)?)\s*(?:mhz)?/gi)
-  if (m) for (const part of m) {
-    const f = parseFloat(part)
-    if (inFm(f)) return { freq: f, token: part }
-  }
-  return null
-}
 function genreOf(tags) {
   const t = (tags || '').toLowerCase()
   if (!t) return undefined
@@ -114,8 +105,8 @@ function genreOf(tags) {
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
 const entries = alive.map(({ s, url }) => {
-  const inName = freqOf(s.name)
-  const h = hp.get(norm(s.name))
+  const inName = dialFreq(s.name)
+  const h = hp.get(hpKey(s.name))
   const freq = inName?.freq ?? FREQ_OVERRIDES[s.name.trim().toLowerCase()] ?? h?.freq ?? null
   let name = s.name.trim()
   if (inName) name = name.replace(inName.token, ' ')
@@ -168,11 +159,10 @@ const out = [...fm, ...am]
     return o
   })
 
-await writeFile(join(root, 'src/data/stations.json'), JSON.stringify(out, null, 2) + '\n')
-await writeFile(
-  join(root, 'src/data/stations.ts'),
-  `import type { Station } from '../types'\nimport data from './stations.json'\n\n/** Live Nepali streams. Generated by scripts/build-stations.mjs. */\nexport const stations: Station[] = data as Station[]\n`,
-)
+const jsonPath = join(root, 'src/data/stations.json')
+const before = (await readList(jsonPath)).length
+if (tooFew(out.length, before)) throw new Error(`nothing written: NP came out with ${out.length} stations (was ${before})`)
+await writeAtomic(jsonPath, JSON.stringify(out, null, 2) + '\n')
 console.log(`\nprobed ${cands.length}, reachable ${alive.length}, kept ${out.length} (${fm.length} FM, ${am.length} AM)`)
 if (dropped.length) console.log('dropped:', dropped.join('; '))
 console.table(out.map((s) => ({ band: s.band, freq: s.freq, name: s.name, city: s.city, genre: s.genre, analyser: s.analyser, host: new URL(s.streamUrl).host })))

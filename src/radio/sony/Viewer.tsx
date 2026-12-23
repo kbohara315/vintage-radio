@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
@@ -50,18 +50,23 @@ function showRadio(
   renderer.toneMappingExposure = 0.87
   const scene = new T.Scene()
   const camera = new T.PerspectiveCamera(28, 1, 20, 10000)
-  const room = new RoomEnvironment()
-  const generator = new T.PMREMGenerator(renderer)
-  const studio = generator.fromScene(room, 0.035)
-  scene.environment = studio.texture
+  let studio: T.WebGLRenderTarget | undefined
+  function bakeStudio() {
+    const room = new RoomEnvironment()
+    const generator = new T.PMREMGenerator(renderer)
+    studio?.dispose()
+    studio = generator.fromScene(room, 0.035)
+    scene.environment = studio.texture
+    generator.dispose()
+    room.traverse((node) => {
+      if (node instanceof T.InstancedMesh) node.dispose()
+    })
+    room.dispose()
+  }
+  bakeStudio()
   scene.environmentIntensity = 0.65
-  generator.dispose()
-  room.traverse((node) => {
-    if (node instanceof T.InstancedMesh) node.dispose()
-  })
-  room.dispose()
   const { radio, panelControls, cloth, wood } = buildSony()
-  const country = buildBase(wood.clone())
+  const country = buildBase(wood.clone(), () => invalidate())
   // Write premultiplied alpha straight to the transparent canvas. The relief still
   // depth-tests as one solid object, so the legs never show through the surface.
   const finishes = new Set<T.Material>()
@@ -148,8 +153,11 @@ function showRadio(
     const distance = orbit.getDistance()
     const elevation = (camera.position.y - orbit.target.y) / distance
     const opacity = smoothstep(elevation, 0.005, 0.14)
+    // Until the relief has loaded, the radio keeps its own shadow.
+    const covered = country.ready() ? tableOpacity : 0
     country.shadow.material.opacity = opacity * tableOpacity
-    shadow.material.opacity = opacity * (1 - tableOpacity)
+    shadow.material.opacity = opacity * (1 - covered)
+    shadow.visible = covered < 1
     viewChanged = false
     // On interruption the lens and view offset belong to the user as well.
     if (holdProjection) return
@@ -184,12 +192,21 @@ function showRadio(
   function setRelief(opacity: number) {
     tableOpacity = opacity
     for (const material of finishes) material.opacity = opacity
-    shadow.visible = opacity < 1
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const levels = { level: 0, bass: 0, mid: 0, treble: 0 }
   let frame = 0
+  let dirty = true
+  let drawn = 0
+  let disposed = false
   function draw(now: number) {
+    // Redraws that only follow the sound are capped at about 30 fps.
+    if (!dirty && !(intro && country.ready()) && !handoff && now - drawn < 30) {
+      frame = requestAnimationFrame(draw)
+      return
+    }
+    dirty = false
+    drawn = now
     frame = 0
     const { receiver: r, table: requested } = current()
     const switching = requested !== table
@@ -213,7 +230,8 @@ function showRadio(
     if (animate) panelControls.scale.emissiveIntensity += levels.level * 0.5
     if (bandX !== panelControls.band.position.x || loudnessX !== panelControls.loudness.position.x)
       renderer.shadowMap.needsUpdate = true
-    if (table && country.show(r.country)) {
+    const built = table && country.show(r.country)
+    if (built) {
       holdProjection = false
       renderer.shadowMap.needsUpdate = true
       viewChanged = true
@@ -221,7 +239,7 @@ function showRadio(
     if (intro) {
       // Start after the first render so building the relief and compiling its
       // shaders cannot consume the opening of the shot on a slower device.
-      if (!switching) intro.start ??= now
+      if (!switching && !built && country.ready()) intro.start ??= now
       const t = reduced.matches ? 1 : Math.min(1, (now - (intro.start ?? now)) / 2500)
       reveal(t, intro)
     }
@@ -235,10 +253,15 @@ function showRadio(
     }
     if (viewChanged) frameView()
     renderer.render(scene, camera)
-    if (animate || intro || handoff) invalidate()
+    // An intro waiting for the relief is woken by the load, not by polling.
+    if (animate || (intro && country.ready()) || handoff) schedule()
   }
   function invalidate() {
-    if (!frame) frame = requestAnimationFrame(draw)
+    dirty = true
+    schedule()
+  }
+  function schedule() {
+    if (!frame && !disposed) frame = requestAnimationFrame(draw)
   }
   function reveal(t: number, { from, target }: Intro) {
     // Ease into the pullback, then spend the last third gently coasting home.
@@ -305,12 +328,16 @@ function showRadio(
     changeView()
   }
   function keydown(event: KeyboardEvent) {
+    const field =
+      event.target instanceof Element ? event.target.closest('input,textarea,select') : null
+    // A slider has no use for these keys, so they still move the camera.
+    const passes = field?.matches('input[type="range"]') && /^[jl+=-]$/.test(event.key)
     if (
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
       document.querySelector('dialog[open], [role="dialog"][data-open]') ||
-      (event.target instanceof Element && event.target.closest('input,textarea,select'))
+      (field && !passes)
     )
       return
     if (event.key.startsWith('Arrow') && !event.shiftKey) return
@@ -358,19 +385,25 @@ function showRadio(
   function doubleClick(e: MouseEvent) {
     if (!panel.pick(e)) reset()
   }
+  function restore() {
+    bakeStudio()
+    renderer.shadowMap.needsUpdate = true
+    invalidate()
+  }
   reduced.addEventListener('change', invalidate)
   canvas.addEventListener('dblclick', doubleClick)
   window.addEventListener('keydown', keydown)
-  canvas.addEventListener('webglcontextrestored', invalidate)
+  canvas.addEventListener('webglcontextrestored', restore)
   return {
     invalidate,
     reset,
     dispose() {
+      disposed = true
       panel.dispose()
       reduced.removeEventListener('change', invalidate)
       observer.disconnect()
       canvas.removeEventListener('dblclick', doubleClick)
-      canvas.removeEventListener('webglcontextrestored', invalidate)
+      canvas.removeEventListener('webglcontextrestored', restore)
       window.removeEventListener('keydown', keydown)
       orbit.removeEventListener('change', changeView)
       canvas.removeEventListener('pointerdown', interrupt, true)
@@ -379,7 +412,7 @@ function showRadio(
       cancelAnimationFrame(frame)
       disposeScene(scene)
       key.shadow.dispose()
-      studio.dispose()
+      studio?.dispose()
       renderer.dispose()
     },
   }
@@ -389,6 +422,7 @@ export default function Viewer({ receiver, onControl, resetId, table }: ViewerPr
   const ref = useRef<HTMLCanvasElement>(null)
   const title = useRef<HTMLDivElement>(null)
   const name = getCountryMeta(receiver.country).name
+  const [failed, setFailed] = useState(false)
   const live = useRef({ receiver, table })
   const viewer = useRef<ReturnType<typeof showRadio> | null>(null)
   useLayoutEffect(() => {
@@ -400,8 +434,13 @@ export default function Viewer({ receiver, onControl, resetId, table }: ViewerPr
   }, [resetId])
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      if (ref.current && title.current)
+      if (!ref.current || !title.current) return
+      try {
         viewer.current = showRadio(ref.current, title.current, () => live.current, onControl)
+      } catch (error) {
+        console.warn(error)
+        setFailed(true)
+      }
     })
     return () => {
       cancelAnimationFrame(frame)
@@ -419,11 +458,17 @@ export default function Viewer({ receiver, onControl, resetId, table }: ViewerPr
       >
         {name}
       </div>
-      <canvas
-        ref={ref}
-        className="sony-viewer"
-        aria-label="Sony ICF-9740W. Tap the lower knob for power. Drag knobs up or down, or drag the glass dial to tune. Drag the cabinet to rotate. Pinch or scroll to zoom."
-      />
+      {failed ? (
+        <p className="viewer-error" role="status">
+          3D view is unavailable in this browser. The controls below still work.
+        </p>
+      ) : (
+        <canvas
+          ref={ref}
+          className="sony-viewer"
+          aria-label="Sony ICF-9740W. Tap the lower knob for power. Drag knobs up or down, or drag the glass dial to tune. Drag the cabinet to rotate. Pinch or scroll to zoom."
+        />
+      )}
     </>
   )
 }

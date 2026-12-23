@@ -1,13 +1,14 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js'
-import bases from '../../data/country-bases.json'
 import { baseShadow } from './finishes'
 
 // Written by scripts/build-country-bases.mjs. North is -Z. Outlines and holes are
 // delta encoded in half millimetres, relief samples are base 36, c to a row.
 type Base = { w: number; d: number; c: number; h: number; e: string; p: number[][][] }
-const BASES: Partial<Record<string, Base>> = bases
+// Loaded on first use, so the relief data stays out of the entry chunk.
+let BASES: Partial<Record<string, Base>> | undefined
+const RETRY_MS = 10_000
 const LENGTH = 1320
 const STEP = 5
 const TOP = -116 // undersides of the four rubber pads
@@ -15,7 +16,8 @@ const TRIM = TOP - 4
 const APRON = TOP - 42
 const FLOOR = APRON - 106
 const noise = new ImprovedNoise()
-const MAX_PARTS = Math.max(...Object.values(bases).map(({ p }) => p.length))
+// Most outlines (p.length) of any country in country-bases.json; sizes the instanced legs.
+const MAX_PARTS = 36
 type Support = { x: number; z: number; size: number }
 
 // Shape coordinates: y points north, and is turned to -Z once the geometry is built.
@@ -259,7 +261,7 @@ function carved() {
   return material
 }
 
-export function buildBase(wood: T.Material) {
+export function buildBase(wood: T.Material, loaded: () => void) {
   const base = new T.Group()
   function part<M extends T.Material>(material: M) {
     const mesh = new T.Mesh(new T.BufferGeometry(), material)
@@ -280,10 +282,12 @@ export function buildBase(wood: T.Material) {
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i) * 0.32, uv.getX(i) * 0.55)
   const legs = new T.InstancedMesh(block, wood, 6 + MAX_PARTS)
   legs.receiveShadow = true
+  legs.count = 0
   // Short walnut bridge for narrow countries where the radio would overhang.
   const shelf = new T.Mesh(new RoundedBoxGeometry(318, 18, 119, 2, 3), wood)
   shelf.position.set(0, TOP - 9.3, 3)
   shelf.receiveShadow = true
+  shelf.visible = false
   base.add(legs, shelf)
   const shadow = part(new T.MeshBasicMaterial({ transparent: true, depthWrite: false }))
   shadow.rotation.x = -Math.PI / 2
@@ -295,13 +299,35 @@ export function buildBase(wood: T.Material) {
     mesh.geometry.dispose()
     mesh.geometry = geometry
   }
+  let loading = false
+  function load() {
+    loading = true
+    import('../../data/country-bases.json').then(
+      (module) => {
+        BASES = module.default
+        loaded()
+      },
+      () => {
+        setTimeout(() => {
+          loading = false
+          loaded() // redraws, and show() tries again if the table is still wanted
+        }, RETRY_MS)
+      },
+    )
+  }
   function show(country: string) {
+    if (!BASES) {
+      if (!loading) load()
+      return false
+    }
     if (country === shown) return false
     shown = country
     const data = BASES[country]
-    base.visible = Boolean(data)
+    const fits = data !== undefined && data.p.length <= MAX_PARTS
+    if (data && !fits) console.error(`${country}: ${data.p.length} outlines exceed MAX_PARTS`)
+    base.visible = fits
     outline.length = 0
-    if (!data) return true
+    if (!data || !fits) return true
     const scale = LENGTH / Math.max(data.w, data.d)
     const w = data.w * scale,
       d = data.d * scale
@@ -342,5 +368,5 @@ export function buildBase(wood: T.Material) {
     shadow.material.needsUpdate = true
     return true
   }
-  return { base, shadow, show, outline }
+  return { base, shadow, show, outline, ready: () => BASES !== undefined }
 }

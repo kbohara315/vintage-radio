@@ -6,15 +6,6 @@
     "region": "SAARC",
     "stations": [
       {
-        "id": "fm-napho-radio-fm",
-        "name": "Napho Radio FM",
-        "band": "FM",
-        "freq": 88.3,
-        "streamUrl": "https://radio11.plathong.net/7136/;stream.mp3",
-        "analyser": true,
-        "sourceUrl": "http://naphoradio.com/"
-      },
-      {
         "id": "fm-ujyaalo-network",
         "name": "Ujyaalo Network",
         "band": "FM",
@@ -1313,7 +1304,7 @@
       },
       {
         "id": "ph-fm-s-pinoy-alternative",
-        "name": "s Pinoy Alternative",
+        "name": "90s Pinoy Alternative",
         "band": "FM",
         "freq": 90,
         "streamUrl": "https://cast3.my-control-panel.com/proxy/ronald/stream",
@@ -2118,7 +2109,7 @@
       },
       {
         "id": "de-fm-0-goldschlager",
-        "name": "0 Goldschlager",
+        "name": "1000 Goldschlager",
         "band": "FM",
         "freq": 100,
         "streamUrl": "https://1000goldschlager.stream.laut.fm/1000goldschlager",
@@ -2352,7 +2343,7 @@
       },
       {
         "id": "es-fm-1-splash-s-dance",
-        "name": "#1 Splash s Dance",
+        "name": "#1 Splash 90s Dance",
         "band": "FM",
         "freq": 90,
         "city": "Madrid",
@@ -2559,9 +2550,9 @@
       },
       {
         "id": "cz-fm-netro-life-radio-8-fm",
-        "name": "Netro Life Radio ,8 FM",
+        "name": "Netro Life Radio",
         "band": "FM",
-        "freq": 100,
+        "freq": 100.8,
         "genre": "Music",
         "streamUrl": "https://icecast9.play.cz/netro-life-radio.mp3",
         "analyser": true,
@@ -3012,7 +3003,7 @@
       },
       {
         "id": "au-fm-80s-s-super-pop-hits",
-        "name": "80s s Super Pop Hits",
+        "name": "80s 90s Super Pop Hits",
         "band": "FM",
         "freq": 90,
         "city": "New South Wales",

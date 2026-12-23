@@ -1,5 +1,4 @@
-// Automatic visitor country detection based on timezone & free GeoIP lookup.
-import { WORLD_COUNTRIES } from './countries'
+// Visitor country detection from the browser's timezone. No network lookup.
 
 const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   // South Asia
@@ -31,7 +30,9 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Asia/Jayapura': 'ID',
   'Asia/Manila': 'PH',
   'Asia/Ho_Chi_Minh': 'VN',
+  'Asia/Saigon': 'VN',
   'Asia/Yangon': 'MM',
+  'Asia/Rangoon': 'MM',
 
   // Middle East & Gulf
   'Asia/Dubai': 'AE',
@@ -44,6 +45,7 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Asia/Beirut': 'LB',
   'Asia/Amman': 'JO',
   'Asia/Baghdad': 'IQ',
+  'Asia/Tehran': 'IR',
 
   // Europe
   'Europe/London': 'GB',
@@ -68,6 +70,7 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'Europe/Bucharest': 'RO',
   'Europe/Sofia': 'BG',
   'Europe/Kyiv': 'UA',
+  'Europe/Kiev': 'UA',
   'Europe/Belgrade': 'RS',
   'Europe/Zagreb': 'HR',
   'Europe/Bratislava': 'SK',
@@ -87,6 +90,10 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'America/Anchorage': 'US',
   'America/Honolulu': 'US',
   'America/Detroit': 'US',
+  'America/Boise': 'US',
+  'America/Indianapolis': 'US',
+  'America/Indiana/Indianapolis': 'US',
+  'Pacific/Honolulu': 'US',
   'America/Toronto': 'CA',
   'America/Vancouver': 'CA',
   'America/Montreal': 'CA',
@@ -102,6 +109,7 @@ const TIMEZONE_TO_COUNTRY: Record<string, string> = {
   'America/Sao_Paulo': 'BR',
   'America/Rio_de_Janeiro': 'BR',
   'America/Buenos_Aires': 'AR',
+  'America/Argentina/Buenos_Aires': 'AR',
   'America/Santiago': 'CL',
   'America/Bogota': 'CO',
   'America/Lima': 'PE',
@@ -140,22 +148,4 @@ export function detectTimezoneCountry(): string {
     // ignore
   }
   return 'NP'
-}
-
-/** Optional asynchronous refinement via free GeoIP. */
-export async function fetchGeoIpCountry(): Promise<string | null> {
-  try {
-    const ctl = new AbortController()
-    const timer = setTimeout(() => ctl.abort(), 3500)
-    const res = await fetch('https://ipwho.is/', { signal: ctl.signal })
-    clearTimeout(timer)
-    if (!res.ok) return null
-    const data = (await res.json()) as { success?: boolean; country_code?: string }
-    if (data.country_code && WORLD_COUNTRIES.some((c) => c.code === data.country_code)) {
-      return data.country_code
-    }
-  } catch {
-    // offline or blocked by adblock
-  }
-  return null
 }

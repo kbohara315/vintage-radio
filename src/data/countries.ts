@@ -1,5 +1,6 @@
 import type { Station } from '../types'
 import bundledCountriesData from './countries.json'
+import { dialFreq, nameKey } from './stationName'
 import worldCountriesData from './world-countries.json'
 
 export type Continent = 'Asia' | 'Europe' | 'Africa' | 'North America' | 'South America' | 'Oceania' | 'Antarctica'
@@ -66,37 +67,20 @@ export function getCountry(code: string): CountryData {
 
 const CACHE_PREFIX = 'vintage-radio:stations:'
 
-function inFm(f: number) {
-  return Number.isFinite(f) && f >= 88.0 && f <= 108.0
-}
-
-function freqOf(name: string) {
-  const m = name.match(/(\d{2,3}(?:\.\d+)?)\s*(?:mhz|fm)?/gi)
-  if (m) {
-    for (const part of m) {
-      const f = parseFloat(part)
-      if (inFm(f)) return { freq: Math.round(f * 10) / 10, token: part }
-    }
-  }
-  return null
-}
-
-const norm = (s: string) =>
-  s.toLowerCase().replace(/\d+(\.\d+)?\s*(mhz|fm)?/g, ' ').replace(/[^a-z0-9]+/g, '')
-
 function formatRawStations(raw: Array<Record<string, any>>, countryCode: string): Station[] {
   const seen = new Set<string>()
   const valid: Array<Record<string, any>> = []
 
   for (const s of raw) {
+    if (typeof s?.name !== 'string' || !s.name.trim()) continue
     const url = s.url_resolved || s.url || ''
-    if (!url.startsWith('https://') || url.includes('.m3u8')) continue
-    const key = norm(s.name) || s.name.toLowerCase()
+    if (typeof url !== 'string' || !url.startsWith('https://') || url.includes('.m3u8')) continue
+    const key = nameKey(s.name) || s.name.toLowerCase()
     const streamKey = url.replace(/^https?:\/\//, '').replace(/[?;&].*$/, '')
     if (seen.has(key) || seen.has(streamKey)) continue
     seen.add(key)
     seen.add(streamKey)
-    valid.push(s)
+    valid.push({ ...s, url })
   }
 
   const fmFrequencies = [88.5, 90.1, 91.8, 93.5, 95.2, 96.9, 98.6, 100.3, 102.0, 103.7, 105.4, 107.1]
@@ -104,7 +88,7 @@ function formatRawStations(raw: Array<Record<string, any>>, countryCode: string)
   const remaining: Array<Omit<Station, 'band' | 'freq' | 'id'> & { parsedFreq: number | null }> = []
 
   for (const s of valid) {
-    const parsed = freqOf(s.name)
+    const parsed = dialFreq(s.name)
     let name = s.name.trim()
     if (parsed) name = name.replace(parsed.token, ' ').replace(/\s+/g, ' ').trim()
     name = name.replace(/\(\s*\)/g, '').replace(/\[\s*\]/g, '').replace(/\s+/g, ' ').trim()
@@ -112,13 +96,13 @@ function formatRawStations(raw: Array<Record<string, any>>, countryCode: string)
       name: name || s.name.trim(),
       city: s.state || undefined,
       genre: s.tags?.split(',')[0]?.trim() || undefined,
-      streamUrl: s.url_resolved,
+      streamUrl: s.url,
       analyser: true,
       sourceUrl: s.homepage?.startsWith('http') ? s.homepage : undefined,
       parsedFreq: parsed?.freq ?? null,
     }
 
-    if (parsed && inFm(parsed.freq) && fm.length < 10 && !fm.some((o) => Math.abs(o.freq - parsed.freq) < 0.4)) {
+    if (parsed && fm.length < 10 && !fm.some((o) => Math.abs(o.freq - parsed.freq) < 0.4)) {
       fm.push({
         id: '',
         ...item,
@@ -161,6 +145,40 @@ function formatRawStations(raw: Array<Record<string, any>>, countryCode: string)
   }))
 }
 
+const CACHE_TTL = 24 * 60 * 60 * 1000
+const MIRRORS = ['de1.api.radio-browser.info', 'fi1.api.radio-browser.info']
+
+function isStation(s: unknown): s is Station {
+  if (!s || typeof s !== 'object') return false
+  const v = s as Record<string, unknown>
+  return (
+    typeof v.id === 'string' &&
+    typeof v.name === 'string' &&
+    (v.band === 'FM' || v.band === 'AM') &&
+    Number.isFinite(v.freq) &&
+    typeof v.streamUrl === 'string' &&
+    v.streamUrl.startsWith('https://')
+  )
+}
+
+/** Cached stations. Anything but a well-formed, recent entry is stale: usable only as a fallback. */
+function readCache(code: string): { stations: Station[]; fresh: boolean } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${CACHE_PREFIX}${code}`) ?? 'null')
+    const list: unknown = Array.isArray(raw) ? raw : raw?.stations
+    if (Array.isArray(list)) {
+      const stations = list.filter(isStation)
+      const age = Date.now() - raw.at
+      const fresh = stations.length > 0 && stations.length === list.length && age >= 0 && age < CACHE_TTL
+      return { stations, fresh }
+    }
+  } catch {
+    // unreadable storage or bad JSON
+  }
+  return { stations: [], fresh: false }
+}
+
+/** Stations for a country, or [] if none could be loaded. */
 export async function fetchCountryStations(countryCode: string): Promise<Station[]> {
   const code = countryCode.toUpperCase()
   // 1. Check bundled
@@ -170,34 +188,31 @@ export async function fetchCountryStations(countryCode: string): Promise<Station
   }
 
   // 2. Check localStorage cache
-  try {
-    const cached = localStorage.getItem(`${CACHE_PREFIX}${code}`)
-    if (cached) {
-      const parsed = JSON.parse(cached) as Station[]
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed
-    }
-  } catch {
-    // ignore
-  }
+  const cached = readCache(code)
+  if (cached.fresh) return cached.stations
 
   // 3. Fetch live from Radio Browser
-  try {
-    const url = `https://de1.api.radio-browser.info/json/stations/search?countrycode=${code}&is_https=true&hidebroken=true&order=votes&reverse=true&limit=25`
-    const res = await fetch(url, { headers: { 'User-Agent': 'radio-nepal/0.1' } })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const raw = await res.json()
-    const stations = formatRawStations(raw, code)
-    if (stations.length > 0) {
-      try {
-        localStorage.setItem(`${CACHE_PREFIX}${code}`, JSON.stringify(stations))
-      } catch {
-        // quota exceeded or disabled
+  for (const host of MIRRORS) {
+    try {
+      const url = `https://${host}/json/stations/search?countrycode=${code}&is_https=true&hidebroken=true&order=votes&reverse=true&limit=25`
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'radio-nepal/0.1' },
+        signal: AbortSignal.timeout(8000),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const stations = formatRawStations(await res.json(), code)
+      if (stations.length > 0) {
+        try {
+          localStorage.setItem(`${CACHE_PREFIX}${code}`, JSON.stringify({ at: Date.now(), stations }))
+        } catch {
+          // quota exceeded or disabled
+        }
+        return stations
       }
-      return stations
+    } catch (err) {
+      console.warn(`Failed to fetch stations for ${code} from ${host}:`, err)
     }
-  } catch (err) {
-    console.warn(`Failed to fetch stations for ${code}:`, err)
   }
 
-  return getCountry('NP').stations
+  return cached.stations
 }

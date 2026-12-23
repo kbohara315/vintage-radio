@@ -1,8 +1,9 @@
 // Builds src/data/countries.json containing stations for all configured countries.
 // Usage: node scripts/build-countries.mjs [--refresh]
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { dialFreq, nameKey } from '../src/data/stationName.ts'
+import { cached, checkStationList, radioBrowser, readList, tooFew, writeAtomic } from './data.mjs'
 import { probe, probeCors, pool } from './probe.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -55,32 +56,7 @@ const COUNTRIES = [
   { code: 'NZ', name: 'New Zealand', flag: '🇳🇿', region: 'Oceania' },
 ]
 
-async function cached(name, url, headers) {
-  const file = join(cacheDir, name)
-  if (!refresh) {
-    try { return await readFile(file, 'utf8') } catch {}
-  }
-  const res = await fetch(url, { headers })
-  if (!res.ok) throw new Error(`${url} -> ${res.status}`)
-  const text = await res.text()
-  await mkdir(cacheDir, { recursive: true })
-  await writeFile(file, text)
-  return text
-}
-
-const norm = (s) =>
-  s.toLowerCase().replace(/\d+(\.\d+)?\s*(mhz|fm)?/g, ' ').replace(/\b(fm|radio|mhz|online|network)\b/g, ' ').replace(/[^a-z0-9]+/g, '')
-
 const inFm = (f) => Number.isFinite(f) && f >= 88.0 && f <= 108.0
-
-function freqOf(name) {
-  const m = name.match(/(\d{2,3}(?:\.\d+)?)\s*(?:mhz|fm)?/gi)
-  if (m) for (const part of m) {
-    const f = parseFloat(part)
-    if (inFm(f)) return { freq: Math.round(f * 10) / 10, token: part }
-  }
-  return null
-}
 
 function genreOf(tags) {
   const t = (tags || '').toLowerCase()
@@ -99,19 +75,18 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 async function buildCountryStations(country) {
   // If Nepal, read from existing stations.json to preserve curated list
   if (country.code === 'NP') {
-    const nepalData = JSON.parse(await readFile(join(root, 'src/data/stations.json'), 'utf8'))
-    return nepalData
+    return readList(join(root, 'src/data/stations.json'))
   }
 
   console.log(`\nFetching stations for ${country.name} (${country.code})...`)
-  const url = `https://de1.api.radio-browser.info/json/stations/search?countrycode=${country.code}&is_https=true&hidebroken=true&order=votes&reverse=true&limit=35`
-  let raw
-  try {
-    raw = await cached(`rb-${country.code}.json`, url, { 'User-Agent': UA })
-  } catch (e) {
-    console.error(`Failed to fetch ${country.code}:`, e.message)
-    return []
-  }
+  const path = `/json/stations/search?countrycode=${country.code}&is_https=true&hidebroken=true&order=votes&reverse=true&limit=35`
+  const raw = await cached(
+    join(cacheDir, `rb-${country.code}.json`),
+    radioBrowser(path),
+    { 'User-Agent': UA },
+    refresh,
+    checkStationList,
+  )
 
   const rb = JSON.parse(raw)
   const seen = new Set()
@@ -119,7 +94,7 @@ async function buildCountryStations(country) {
 
   for (const s of rb) {
     if (!s.url_resolved || s.url_resolved.includes('.m3u8')) continue
-    const key = norm(s.name) || s.name.toLowerCase()
+    const key = nameKey(s.name) || s.name.toLowerCase()
     const streamKey = s.url_resolved.replace(/^https?:\/\//, '').replace(/[?;&].*$/, '')
     if (seen.has(key) || seen.has(streamKey)) continue
     seen.add(key)
@@ -141,7 +116,7 @@ async function buildCountryStations(country) {
   // Assign frequencies:
   // 1. Check if name has a broadcast FM frequency
   const entries = alive.map(({ s }) => {
-    const parsed = freqOf(s.name)
+    const parsed = dialFreq(s.name)
     let cleanName = s.name.trim()
     if (parsed) {
       cleanName = cleanName.replace(parsed.token, ' ').replace(/\s+/g, ' ').trim()
@@ -223,10 +198,21 @@ async function buildCountryStations(country) {
 }
 
 async function main() {
+  const jsonPath = join(root, 'src', 'data', 'countries.json')
+  const previous = await readList(jsonPath)
   const result = []
+  const failed = []
 
   for (const country of COUNTRIES) {
-    const stations = await buildCountryStations(country)
+    let stations
+    try {
+      stations = await buildCountryStations(country)
+    } catch (e) {
+      failed.push(`${country.code}: ${e.message}`)
+      continue
+    }
+    const before = previous.find((c) => c.code === country.code)?.stations.length ?? 0
+    if (tooFew(stations.length, before)) failed.push(`${country.code}: ${stations.length} stations (was ${before})`)
     result.push({
       code: country.code,
       name: country.name,
@@ -236,34 +222,9 @@ async function main() {
     })
   }
 
-  const jsonPath = join(root, 'src', 'data', 'countries.json')
-  await writeFile(jsonPath, JSON.stringify(result, null, 2) + '\n')
+  if (failed.length) throw new Error(`nothing written:\n  ${failed.join('\n  ')}`)
+  await writeAtomic(jsonPath, JSON.stringify(result, null, 2) + '\n')
   console.log(`\nSuccessfully wrote ${result.length} countries to ${jsonPath}`)
-
-  const tsContent = `// Auto-generated by scripts/build-countries.mjs
-import type { Station } from '../types'
-import countriesData from './countries.json'
-
-export type Region = 'SAARC' | 'ASEAN' | 'Gulf' | 'Europe' | 'East Asia' | 'Americas' | 'Oceania'
-
-export interface CountryData {
-  code: string
-  name: string
-  flag: string
-  region: Region
-  stations: Station[]
-}
-
-export const COUNTRIES: CountryData[] = countriesData as CountryData[]
-export const DEFAULT_COUNTRY = 'NP'
-
-export function getCountry(code: string): CountryData {
-  return COUNTRIES.find((c) => c.code === code) ?? COUNTRIES[0]
-}
-`
-  const tsPath = join(root, 'src', 'data', 'countries.ts')
-  await writeFile(tsPath, tsContent)
-  console.log(`Successfully wrote ${tsPath}`)
 }
 
 main().catch((err) => {

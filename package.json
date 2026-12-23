@@ -11,6 +11,7 @@
     "test": "vitest run",
     "build-stations": "node scripts/build-stations.mjs",
     "check-stations": "node scripts/check-stations.mjs",
+    "build-countries": "node scripts/build-countries.mjs",
     "build-country-bases": "node scripts/build-country-bases.mjs"
   },
   "dependencies": {

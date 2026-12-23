@@ -52,6 +52,11 @@ export function volumeGain(knob: number): number {
   return k * k
 }
 
+/** Output gain that keeps a full-scale stream from clipping after a tone / loudness boost; 1 when there is room. */
+export function headroom(volume: number, boostDb: number): number {
+  return Math.min(1, 1 / (volumeGain(volume) * 10 ** (Math.max(0, boostDb) / 20)))
+}
+
 /**
  * Static loudness 0..1 (before the band's peak scaling) for a given stream level.
  * Full static with no stream, a clean carrier once the stream is fully faded in.

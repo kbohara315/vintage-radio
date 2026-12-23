@@ -59,7 +59,7 @@ export interface Levels {
   spectrum?: Float32Array
 }
 
-/** Bars in the skyline visualizer. */
+/** Bars in the spectrum. */
 export const N_BARS = 24
 
 /**
@@ -90,20 +90,4 @@ export interface RadioEngine {
   /** Fires when station / state / signal (quantized to ~0.05) changes. Returns unsubscribe. */
   subscribe(listener: (tuning: Tuning) => void): () => void
   destroy(): void
-}
-
-/** Props for the presentational radio body (src/radio/RadioBody.tsx). */
-export interface RadioBodyProps {
-  power: boolean
-  band: Band
-  /** Current dial frequency for the current band. */
-  freq: number
-  /** 0..1, drives the power LED / dial-lamp glow when locked on. */
-  signal: number
-  /** Called every animation frame by the body; fills the object and returns the source. */
-  readVisual: (out: Levels) => VisualSource
-  /** Interactive controls, rendered into fixed slots; each fills 100% of its slot. */
-  bandSwitch: React.ReactNode
-  volumeKnob: React.ReactNode
-  tuningKnob: React.ReactNode
 }

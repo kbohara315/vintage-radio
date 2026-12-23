@@ -38,3 +38,13 @@ body {
     height: 39%;
   }
 }
+.viewer-error {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  margin: 0;
+  padding: 0 24px;
+  box-sizing: border-box;
+  text-align: center;
+  color: #5c3a1e;
+}

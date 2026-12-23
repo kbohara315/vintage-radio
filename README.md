@@ -1,12 +1,13 @@
 # Vintage Radio — live Nepali stations on a vintage set
 
-A hobby web app: one old portable transistor radio, drawn in SVG/CSS, that plays live Nepali
-radio. Switch it on, turn the tuning knob (or use the keys), and hear static between stations
-and the live stream when you land on one. FM stations sit at their real frequencies; stations
-that only exist on the internet are parked on the AM dial and labelled "Internet station".
+A hobby web app: one vintage radio, rendered in 3D, that plays live radio from Nepal and other
+countries. Switch it on, turn the tuning knob (or use the keys), and hear static between stations
+and the live stream when you land on one. Stations with a known FM frequency sit on it (in
+countries other than Nepal the rest fill free FM spots); the others are parked on the AM dial and
+labelled "Internet stations".
 
-Vite + React 19 + TypeScript, Web Audio for the static and clicks, `@ui-sdk/react` for the
-dialogs and the station list.
+Vite + React 19 + TypeScript, three.js for the radio, Web Audio for the static and clicks,
+`@ui-sdk/react` for the popovers, the dialog and the keyboard shortcuts.
 
 ## Run
 
@@ -20,17 +21,23 @@ pnpm test
 ## Stations
 
 ```sh
-pnpm build-stations   # rebuild src/data/stations.* from the Radio Browser database
-pnpm check-stations   # probe every stream URL and report the ones that no longer answer
+pnpm build-stations    # rebuild Nepal's list, src/data/stations.json
+pnpm build-countries   # rebuild src/data/countries.json, which the app reads (Nepal comes from stations.json)
+pnpm check-stations    # probe Nepal's stream URLs and report the ones that no longer answer
 ```
 
-The list comes from the community-run [Radio Browser](https://www.radio-browser.info) database.
-Stations come and go; re-run `check-stations` now and then.
+The lists come from the community-run [Radio Browser](https://www.radio-browser.info) database;
+countries that are not bundled are fetched from it in the browser. The generators need Node 22.18
+or newer, cache responses in `scripts/.cache` (`--refresh` refetches), and write nothing if a list
+cannot be fetched or comes out empty or below half its previous size. Stations come and go; re-run
+`check-stations` now and then.
+
+To fix Nepal's `analyser` flags in both files, run `pnpm check-stations --write`.
 
 ### Streams, CORS and https
 
-- Whether a stream can be analysed is decided at build time: `pnpm build-stations` (and
-  `pnpm check-stations`) probe each stream the way a browser would and record `analyser: true`
+- For bundled stations, whether a stream can be analysed is decided at build time:
+  `pnpm build-stations`, `pnpm build-countries` and `pnpm check-stations --write` probe each stream the way a browser would and record `analyser: true`
   only if it can be played with `crossorigin="anonymous"` (CORS allowed). Only those are played
   that way and fed to a Web Audio analyser; the rest are played plainly.
 - **https only.** The page is meant to be served over https, and browsers block http audio on
@@ -40,13 +47,9 @@ Stations come and go; re-run `check-stations` now and then.
 
 ## Visualizer
 
-The speaker cone swells with bass (about 6%) and jitters a hair with mids, the grille shimmers with
-treble/mid, and the dial lamp glows with overall level. One `requestAnimationFrame` loop in
-`RadioBody` reads levels from the engine (`readVisual`) and writes `transform`/`opacity` straight
-onto three leaf elements: no React state, nothing on the root element, paused while the tab is
-hidden or the radio is off. Stations with `analyser: true` use the real audio; the others (and
-static, connecting or failed states) use a simulated signal, and the radio at rest when off.
-With `prefers-reduced-motion` the cone and grille stay still and only the lamp changes, slowly.
+The speaker cloth brightens with bass and the dial glows with overall level. Stations with
+`analyser: true` use the real audio; the others (and static, connecting or failed states) use a
+simulated signal. Nothing moves when the radio is off or with `prefers-reduced-motion`.
 
 ## Country base
 
@@ -72,8 +75,8 @@ that Somalia and Cyprus are shown whole and Crimea is part of Ukraine.
 ## Keys
 
 Space or P power, B band, ←/→ tune (Shift for a bigger step), `[` / `]` or PageUp/PageDown
-previous/next station on the current band, ↑/↓ volume. The "Stations" button opens a short list
-that sets the dial to a station (it does not switch the radio on).
+previous/next station on the current band, ↑/↓ volume, O loudness, `,` / `.` tone. The "Stations"
+button opens a searchable list; picking a station tunes to it and switches the radio on.
 
 ## Install it as an app (PWA)
 
