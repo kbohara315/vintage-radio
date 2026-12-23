@@ -1,0 +1,116 @@
+.tuning-strip {
+  position: relative;
+  width: 100%;
+  height: 46px;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--glass);
+  color: var(--glass-ink);
+  border: 1px solid #4c4032;
+  border-radius: 6px;
+  box-shadow: inset 0 2px 6px #000b;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.tuning-strip:active {
+  cursor: grabbing;
+}
+.tuning-strip:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+/* Lamp behind the glass, and the reflection on its face. */
+.tuning-strip::before,
+.tuning-strip::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.tuning-strip::before {
+  z-index: -1;
+  background: radial-gradient(
+    60% 130% at 50% 40%,
+    color-mix(in srgb, var(--lamp) 26%, transparent),
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 0.6s var(--ease-out);
+}
+.tuning-strip[data-lit='true']::before {
+  opacity: 1;
+}
+.tuning-strip::after {
+  background: linear-gradient(
+    color-mix(in srgb, var(--glass-ink) 13%, transparent),
+    transparent 42%,
+    transparent 85%,
+    color-mix(in srgb, var(--glass-ink) 6%, transparent)
+  );
+}
+.tuning-window {
+  position: absolute;
+  inset: 0;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+}
+.tuning-scale {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  will-change: transform;
+}
+.tuning-scale svg {
+  display: block;
+  max-width: none;
+  overflow: visible;
+  fill: currentColor;
+  stroke: currentColor;
+  opacity: 0.65;
+}
+.tuning-strip[data-lit='true'] svg {
+  color: var(--lamp);
+  opacity: 1;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--lamp) 50%, transparent));
+}
+.tuning-scale text {
+  stroke: none;
+  font: 700 12px var(--font-label);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  text-anchor: middle;
+}
+.tuning-scale .tick-minor {
+  opacity: 0.4;
+}
+.tuning-scale .tick-half {
+  opacity: 0.65;
+}
+.tuning-mark {
+  stroke: none;
+}
+.tuning-mark circle:first-child {
+  opacity: 0.25;
+}
+.tuning-needle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 1px);
+  width: 2px;
+  background: var(--needle);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--needle) 70%, transparent);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.tuning-strip[data-lit='true'] .tuning-needle {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tuning-strip::before {
+    transition: none;
+  }
+}

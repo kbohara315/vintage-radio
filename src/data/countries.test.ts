@@ -3,7 +3,14 @@ import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRadio, type Radio } from '../hooks/useRadio'
 import { BAND_RANGE } from '../types'
-import { BUNDLED_COUNTRIES, fetchCountryStations } from './countries'
+import {
+  BUNDLED_COUNTRIES,
+  fetchCountryStations,
+  knownStations,
+  searchBundled,
+  searchWorld,
+  withStation,
+} from './countries'
 import { dialFreq, nameKey } from './stationName'
 
 const KEY = 'vintage-radio:stations:FR'
@@ -101,6 +108,85 @@ it('an older setCountry result loses to a newer one', async () => {
   expect(await newer).toBe(true)
   pending[0](ok([row('France')]))
   expect(await older).toBe(false)
+})
+
+describe('knownStations', () => {
+  it('returns bundled, else a cache of any age, else []', () => {
+    expect(knownStations('np')).toBe(BUNDLED_COUNTRIES.find((c) => c.code === 'NP')!.stations)
+    expect(knownStations('FR')).toEqual([])
+    cache(0)
+    expect(knownStations('fr')).toEqual([saved])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('withStation', () => {
+  const st = (id: string, band: 'FM' | 'AM', freq: number) => ({ id, name: id, band, freq, streamUrl: `https://x/${id}` })
+  it('keeps the newcomer and clears its stream and spot', () => {
+    const list = [st('near', 'FM', 90.4), st('edge', 'FM', 90.5), st('am', 'AM', 600), st('old', 'FM', 100)]
+    const next = { ...st('new', 'FM', 90.1), streamUrl: 'https://x/old' }
+    const result = withStation(list, next)
+    expect(result.map((s) => s.id)).toEqual(['new', 'edge', 'am'])
+    expect(result[0]).toBe(next)
+  })
+  it('uses 20 kHz on AM and renames a colliding id', () => {
+    const list = [st('a', 'AM', 610), st('b', 'AM', 620)]
+    expect(withStation(list, { ...st('b', 'AM', 600), streamUrl: 'https://x/n' }).map((s) => s.id)).toEqual(['b', 'b-b'])
+  })
+})
+
+describe('searchBundled', () => {
+  it('matches, puts name prefixes first and caps at 20', () => {
+    expect(searchBundled('  ')).toEqual([])
+    const found = searchBundled('Radio')
+    expect(found).toHaveLength(20)
+    expect(found[0].station.name.toLowerCase().startsWith('radio')).toBe(true)
+    const { city } = BUNDLED_COUNTRIES.flatMap((c) => c.stations).find((s) => s.city)!
+    expect(searchBundled(city!).length).toBeGreaterThan(0)
+  })
+})
+
+describe('searchWorld', () => {
+  const hit = (name: string, countrycode: string, path = name) => ({ name, countrycode, url: `https://example.com/${path}` })
+
+  it('filters, de-duplicates per country and places stations on a band', async () => {
+    fetchMock.mockImplementation(async () =>
+      ok([
+        hit('Hits 91.2 FM', 'FR', 'a'),
+        hit('Hits', 'FR', 'b'),
+        hit('Hits', 'BR', 'c'),
+        hit('Nowhere', 'XX'),
+        { name: 'Insecure', countrycode: 'FR', url: 'http://example.com/i' },
+        hit('Playlist', 'FR', 'p.m3u8'),
+      ]),
+    )
+    const found = await searchWorld('hi ts')
+    expect(found.map((f) => [f.country, f.station.name, f.station.band])).toEqual([
+      ['FR', 'Hits', 'FM'],
+      ['BR', 'Hits', 'AM'],
+    ])
+    expect(found[0].station.freq).toBe(91.2)
+    expect(found[1].station.freq % 10).toBe(0)
+    expect(found[1].station.freq).toBeGreaterThanOrEqual(530)
+    expect(found[1].station.freq).toBeLessThanOrEqual(1600)
+    expect(await searchWorld('hi ts')).toEqual(found)
+    expect(fetchMock.mock.calls[0][0]).toContain('name=hi%20ts&is_https=true')
+  })
+  it('rejects when both mirrors fail', async () => {
+    fetchMock.mockRejectedValue(new Error('offline'))
+    await expect(searchWorld('x')).rejects.toThrow('offline')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+  it('an abort rejects without trying the next mirror', async () => {
+    fetchMock.mockImplementation(
+      (_, init) => new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))),
+    )
+    const controller = new AbortController()
+    const search = searchWorld('x', controller.signal)
+    controller.abort()
+    await expect(search).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 it('bundled countries.json is well formed', () => {

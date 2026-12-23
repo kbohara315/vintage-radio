@@ -334,3 +334,14 @@ export function baseShadow(
   })
   return { map, size }
 }
+
+export function lampPool() {
+  return texture(256, 256, (c) => {
+    const light = c.createRadialGradient(128, 128, 0, 128, 128, 128)
+    light.addColorStop(0, '#ff9b42')
+    light.addColorStop(0.35, '#ff8a3080')
+    light.addColorStop(1, '#ff7a2000')
+    c.fillStyle = light
+    c.fillRect(0, 0, 256, 256)
+  })
+}

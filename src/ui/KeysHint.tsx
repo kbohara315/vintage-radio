@@ -11,6 +11,8 @@ const KEYS: { keys: string[]; does: string }[] = [
   { keys: ['←', '→'], does: 'Tune (Shift: big step)' },
   { keys: ['[', ']'], does: 'Previous / next station' },
   { keys: ['↑', '↓'], does: 'Volume' },
+  { keys: ['S'], does: 'Save this station' },
+  { keys: ['N'], does: 'Lights on / off' },
 ]
 
 /** Collapsed "?" button: the keyboard shortcuts live in a small popover instead of under the radio. */

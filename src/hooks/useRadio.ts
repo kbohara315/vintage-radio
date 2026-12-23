@@ -5,6 +5,9 @@ import {
   WORLD_COUNTRIES,
   fetchCountryStations,
   getCountry,
+  isStation,
+  knownStations,
+  withStation,
 } from '../data/countries'
 import { detectTimezoneCountry } from '../data/geo'
 import {
@@ -15,6 +18,7 @@ import {
   type Levels,
   type VisualSource,
 } from '../types'
+import { SLEEP_FADE_MS, sleepGain } from './sleep'
 
 const STORAGE_KEY = 'vintage-radio:v1'
 const NO_TUNING: Tuning = { station: null, signal: 0, state: 'idle' }
@@ -68,6 +72,9 @@ export function clampFreq(band: Band, f: number) {
   return clamp(Number((min + n * step).toFixed(decimals(step))), min, max)
 }
 
+/** A station that came from a search, Saved or a link and is on no list, so it survives a reload. */
+let guest: Station | null = null
+
 /** Volume the radio returns to when switched on without turning the knob (Space / P). */
 let lastVolume = DEFAULTS.volume
 
@@ -92,6 +99,7 @@ function load(): RadioState {
     if (typeof r.country === 'string' && WORLD_COUNTRIES.some((c) => c.code === r.country)) {
       state.country = r.country
     }
+    if (isStation(r.guest)) guest = r.guest
   } catch {
     // unreadable storage or bad JSON: fall back to defaults
   }
@@ -101,7 +109,10 @@ function load(): RadioState {
 export function useRadio() {
   const [state, setState] = React.useState<RadioState>(load)
   const [tuning, setTuning] = React.useState<Tuning>(NO_TUNING)
-  const initialStations = getCountry(state.country).stations
+  const [initialStations] = React.useState(() => {
+    const { stations } = getCountry(state.country)
+    return guest ? withStation(stations, guest) : stations
+  })
   const [stationsList, setStationsList] = React.useState<Station[]>(initialStations)
   const stateRef = React.useRef(state)
   const engineRef = React.useRef<Receiver | null>(null)
@@ -109,6 +120,10 @@ export function useRadio() {
 
   // Persist everything except power.
   React.useEffect(() => {
+    const at = stationAtDial(stationsList, state.band, state.freq[state.band])
+    const listed = at && knownStations(state.country).some(
+      (s) => s.streamUrl === at.streamUrl && s.band === at.band && s.freq === at.freq,
+    )
     try {
       localStorage.setItem(
         STORAGE_KEY,
@@ -119,27 +134,50 @@ export function useRadio() {
           country: state.country,
           tone: state.tone,
           loudness: state.loudness,
+          guest: listed ? null : at,
         }),
       )
     } catch {
       // storage unavailable (private mode, quota): not worth failing for
     }
-  }, [state.band, state.freq, state.volume, state.country, state.tone, state.loudness])
+  }, [state.band, state.freq, state.volume, state.country, state.tone, state.loudness, stationsList])
 
   const update = React.useCallback((patch: Partial<RadioState>) => {
     stateRef.current = { ...stateRef.current, ...patch }
     setState(stateRef.current)
   }, [])
 
+  const [sleepAt, setSleepAt] = React.useState<number | null>(null)
+  const sleepRef = React.useRef<number | null>(null)
+
+  /** Gives the engine the knob's volume, less any sleep fade. The knob and saved volume never move. */
+  const applyVolume = React.useCallback(() => {
+    const at = sleepRef.current
+    const gain = at === null ? 1 : sleepGain(at - Date.now())
+    engineRef.current?.setVolume(stateRef.current.volume * gain)
+  }, [])
+
+  /** Sleep timer: minutes from now, or null to cancel. Ignored while the radio is off. */
+  const setSleep = React.useCallback(
+    (minutes: number | null) => {
+      if (minutes !== null && !stateRef.current.power) return
+      sleepRef.current = minutes === null ? null : Date.now() + minutes * 60_000
+      setSleepAt(sleepRef.current)
+      applyVolume()
+    },
+    [applyVolume],
+  )
+
   const setPower = React.useCallback(
     (on: boolean) => {
       if (on === stateRef.current.power) return
       update({ power: on })
+      if (!on) setSleep(null)
       // Called straight from the gesture so the AudioContext may start.
       engineRef.current?.setPower(on)
       engineRef.current?.sfx('switchClick')
     },
-    [update],
+    [update, setSleep],
   )
 
   const setBand = React.useCallback(
@@ -184,12 +222,31 @@ export function useRadio() {
       if (next === stateRef.current.volume) return
       update({ volume: next })
       if (next > 0) lastVolume = next
-      engineRef.current?.setVolume(next)
+      applyVolume()
       // Volume above zero is "on"; zero is "off".
       setPower(next > 0)
     },
-    [update, setPower],
+    [update, applyVolume, setPower],
   )
+
+  // A deadline rather than a countdown: background tabs run timers late.
+  React.useEffect(() => {
+    if (sleepAt === null) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const check = () => {
+      clearTimeout(timer)
+      const left = sleepAt - Date.now()
+      if (left <= 0) return setVolume(0)
+      if (left < SLEEP_FADE_MS) applyVolume()
+      timer = setTimeout(check, left > SLEEP_FADE_MS ? left - SLEEP_FADE_MS : Math.min(250, left))
+    }
+    check()
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [sleepAt, applyVolume, setVolume])
 
   // One engine per mount. StrictMode safe.
   React.useEffect(() => {
@@ -228,12 +285,39 @@ export function useRadio() {
   const [loadingCountry, setLoadingCountry] = React.useState<string | null>(null)
   const [countryError, setCountryError] = React.useState('')
   const request = React.useRef(0)
+  const showStations = React.useCallback((list: Station[]) => {
+    activeStationsRef.current.splice(0, activeStationsRef.current.length, ...list)
+    setStationsList([...list])
+  }, [])
+
+  // Set while the list holds only what was known at tap time: the station to merge the rest around.
+  const pinned = React.useRef<Station | null>(guest)
+  const fill = React.useCallback(async (code: string) => {
+    const id = request.current
+    const list = await fetchCountryStations(code)
+    const station = pinned.current
+    if (id !== request.current || !station) return
+    if (!list.length) {
+      setCountryError('The other stations could not be loaded. Choose the country again to retry.')
+      return
+    }
+    pinned.current = null
+    // Whatever is under the needle keeps its object, so the engine does not reconnect it.
+    const playing = engineRef.current?.getTuning().station
+    const merged = withStation(list, station)
+    showStations(playing ? withStation(merged, playing) : merged)
+    // The engine only re-reads the list when the dial is set.
+    const s = stateRef.current
+    engineRef.current?.setFrequency(s.freq[s.band])
+  }, [showStations])
+
   // Keep the current set playing until the chosen country has actually loaded.
   const setCountry = React.useCallback(async (code: string, restore = false) => {
     const id = ++request.current
     setCountryError('')
     if (code === stateRef.current.country && activeStationsRef.current.length) {
       setLoadingCountry(null)
+      if (pinned.current) void fill(code)
       return true
     }
     setLoadingCountry(code)
@@ -242,30 +326,59 @@ export function useRadio() {
     setLoadingCountry(null)
     if (!list.length) {
       setCountryError('No stations available. Try again or choose another country.')
+      if (pinned.current) void fill(stateRef.current.country)
       return false
     }
     const s = stateRef.current
     const band = list.some(st => st.band === s.band) ? s.band : list[0].band
     const frequency = restore && band === s.band ? s.freq[band] : byBand(list, band)[0].freq
-    activeStationsRef.current.splice(0, activeStationsRef.current.length, ...list)
-    setStationsList([...list])
+    pinned.current = null
+    showStations(list)
     update({ country: code, band, freq: { ...s.freq, [band]: frequency } })
     const engine = engineRef.current
     if (band !== s.band) engine?.setBand(band)
     engine?.setFrequency(frequency)
     return true
-  }, [update])
+  }, [update, showStations, fill])
 
   React.useEffect(() => {
-    if (!activeStationsRef.current.length) void setCountry(stateRef.current.country, true)
+    if (pinned.current) void fill(stateRef.current.country)
+    else if (!activeStationsRef.current.length) void setCountry(stateRef.current.country, true)
     const pending = request
     return () => { pending.current++ }
-  }, [setCountry])
+  }, [setCountry, fill])
 
   /** Space / P: mute to zero, or bring the volume back to where it was. */
   const togglePower = React.useCallback(
     () => setVolume(stateRef.current.volume > 0 ? 0 : lastVolume),
     [setVolume],
+  )
+
+  /** Play any country's station. Reaches the engine with no await, so a tap may start the audio. */
+  const playFrom = React.useCallback(
+    (country: string, station: Station) => {
+      request.current++
+      setLoadingCountry(null)
+      setCountryError('')
+      const s = stateRef.current
+      const same = country === s.country
+      const known = same ? activeStationsRef.current : knownStations(country)
+      const partial = !same || !known.length || pinned.current !== null
+      // Prefer the listed object: a new one for the same stream would reconnect it.
+      const target = known.find((st) => st.streamUrl === station.streamUrl) ?? station
+      pinned.current = partial ? target : null
+      showStations(withStation(known, target))
+      const f = clampFreq(target.band, target.freq)
+      const bandChanged = target.band !== s.band
+      update({ country, band: target.band, freq: { ...s.freq, [target.band]: f } })
+      const e = engineRef.current
+      if (bandChanged || f !== s.freq[s.band]) e?.sfx(bandChanged ? 'bandClunk' : 'knobTick')
+      if (bandChanged) e?.setBand(target.band)
+      e?.setFrequency(f)
+      if (s.volume === 0) setVolume(lastVolume)
+      if (partial) void fill(country)
+    },
+    [update, showStations, setVolume, fill],
   )
 
   /** Move the dial by whole steps of the current band. */
@@ -339,6 +452,9 @@ export function useRadio() {
     loadingCountry,
     countryError,
     setCountry,
+    playFrom,
+    sleepAt,
+    setSleep,
     setPower,
     togglePower,
     setBand,

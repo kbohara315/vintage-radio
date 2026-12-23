@@ -1,43 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useShortcut } from '@ui-sdk/react/shortcuts'
+import { useMediaSession } from './hooks/useMediaSession'
+import { useNight } from './hooks/useNight'
 import { stationAtDial, useRadio } from './hooks/useRadio'
-import { getCountryMeta } from './data/countries'
+import { getCountryMeta, type Found } from './data/countries'
+import { useSaved } from './data/saved'
+import { readLink, resolveLink, stationLink } from './data/share'
 import Viewer from './radio/sony/Viewer'
 import type { Control } from './radio/sony/interaction'
 import { Credits } from './ui/Credits'
 import { InstallButton } from './ui/InstallButton'
 import { KeysHint } from './ui/KeysHint'
 import { formatFreq } from './ui/OnAirCard'
+import { Icon } from './ui/icons'
+import { SleepTimer } from './ui/SleepTimer'
+import { TuningStrip } from './ui/TuningStrip'
 import { Directory, type Page } from './ui/Directory'
 import './App.css'
-
-const icons = {
-  power: 'M12 2v10 M6 5.5a9 9 0 1 0 12 0',
-  previous: 'M5 5v14 M19 5 8 12l11 7z',
-  next: 'M19 5v14 M5 5l11 7-11 7z',
-  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3c-5 4-5 14 0 18 5-4 5-14 0-18',
-  stations: 'M3 6h2m4 0h12M3 12h2m4 0h12M3 18h2m4 0h12',
-  map: 'M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3z M9 2v17 M15 5v17',
-  volume: 'M3 9h4l5-4v14l-5-4H3z M16 9q3 3 0 6 M19 6q6 6 0 12',
-  reset: 'M3 11a9 9 0 1 1 2 7M3 4v7h7',
-}
-function Icon({ name }: { name: keyof typeof icons }) {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={icons[name]} />
-    </svg>
-  )
-}
 
 const shortcutsEnabled = () =>
   !document.querySelector('dialog[open], [role="dialog"][data-open]') &&
@@ -56,6 +35,8 @@ function loadTable() {
 
 export default function App() {
   const radio = useRadio()
+  const saved = useSaved()
+  const [night, toggleNight] = useNight()
   const [page, setPage] = useState<Page | null>(null)
   const [control, showControl] = useState<Control | null>(null)
   const [resetId, setResetId] = useState(0)
@@ -71,8 +52,8 @@ export default function App() {
   const { power, band, freq, tuning, country, stations, volume } = radio
   const meta = getCountryMeta(country)
   const dial = freq[band]
-  const tuned = stationAtDial(stations, band, dial)
   const locked = power && tuning.signal >= 0.5 ? tuning.station : null
+  const tuned = locked ?? stationAtDial(stations, band, dial)
   const station = power ? locked : tuned
   const state = !power
     ? 'Off'
@@ -83,9 +64,7 @@ export default function App() {
         : tuning.state === 'failed'
           ? 'No signal'
           : 'Connecting'
-  const name =
-    station?.name ??
-    (radio.loadingCountry ? 'Loading stations…' : !power ? 'Radio off' : 'Between stations')
+  const name = station?.name ?? (radio.loadingCountry ? 'Loading stations…' : 'Between stations')
   const frequency = formatFreq(band, dial)
   const feedback =
     control === 'volume'
@@ -95,6 +74,61 @@ export default function App() {
         : control === 'loudness'
           ? 'Loudness ' + (radio.loudness ? 'on' : 'off')
           : band + ' ' + frequency
+  const place = [station?.city, station?.genre].filter(Boolean).join(' · ')
+  useMediaSession(radio, { title: name, artist: [frequency, station?.city ?? meta.name].join(' · ') })
+  useEffect(() => {
+    document.title = power && station ? `${station.name} · Vintage Radio` : 'Vintage Radio — live stations worldwide'
+  }, [power, station])
+
+  // A shared link only offers the station: browsers need a tap before any sound.
+  const [offer, setOffer] = useState<Found | null>(null)
+  const [message, setMessage] = useState('')
+  const say = useCallback((text: string) => {
+    setMessage(text)
+    if (text) setTimeout(() => setMessage((now) => (now === text ? '' : now)), 4000)
+  }, [])
+  useEffect(() => {
+    let current = 0
+    async function open() {
+      const link = readLink(location.hash)
+      if (!link) return
+      const id = ++current
+      const found = await resolveLink(link).catch(() => null)
+      if (id !== current) return
+      history.replaceState(null, '', location.pathname + location.search)
+      setOffer(found)
+      if (!found) say(`Could not find ${link.name}`)
+    }
+    void open()
+    window.addEventListener('hashchange', open)
+    return () => {
+      current++
+      window.removeEventListener('hashchange', open)
+    }
+  }, [say])
+  async function share() {
+    if (!tuned) return
+    const url = stationLink(country, tuned)
+    try {
+      if (navigator.share) await navigator.share({ title: `${tuned.name} on Vintage Radio`, url })
+      else {
+        await navigator.clipboard.writeText(url)
+        say('Link copied')
+      }
+    } catch (error) {
+      if ((error as Error).name !== 'AbortError') say('Could not share this station')
+    }
+  }
+  function save() {
+    if (!tuned) return
+    say(saved.isSaved(tuned) ? `Removed ${tuned.name}` : `Saved ${tuned.name}`)
+    saved.toggle(country, tuned)
+  }
+  function press() {
+    if (power) setPage('Stations')
+    else if (tuned) radio.togglePower()
+    else step(true)
+  }
   function step(forward: boolean) {
     if (forward) radio.nextStation()
     else radio.prevStation()
@@ -104,6 +138,8 @@ export default function App() {
     when: () => shortcutsEnabled() && !document.activeElement?.closest('button,a'),
   })
   useShortcut('p', radio.togglePower, { when: shortcutsEnabled })
+  useShortcut('s', save, { when: shortcutsEnabled })
+  useShortcut('n', toggleNight, { when: shortcutsEnabled })
   useShortcut('b', radio.toggleBand, { when: shortcutsEnabled })
   useShortcut('o', () => radio.setLoudness(!radio.loudness), { when: shortcutsEnabled })
   useShortcut(',', () => radio.setTone(radio.tone - 0.05), { when: shortcutsEnabled })
@@ -137,11 +173,22 @@ export default function App() {
   return (
     <main className="listening">
       <div className="scene-view">
-        <Viewer receiver={radio} onControl={showControl} resetId={resetId} table={table} />
+        <Viewer receiver={radio} onControl={showControl} resetId={resetId} table={table} night={night} />
         {control && <output className="reading">{feedback}</output>}
       </div>
       <div className="utilities">
         <InstallButton />
+        <button aria-label="Share this station" title="Share this station" disabled={!tuned} onClick={share}>
+          <Icon name="share" />
+        </button>
+        <button
+          aria-label="Night light"
+          aria-pressed={night}
+          title={night ? 'Lights on' : 'Lights off'}
+          onClick={toggleNight}
+        >
+          <Icon name={night ? 'sun' : 'moon'} />
+        </button>
         <button aria-label="Reset view" title="Reset view" onClick={() => setResetId((id) => id + 1)}>
           <Icon name="reset" />
         </button>
@@ -149,6 +196,33 @@ export default function App() {
         <Credits stations={stations} country={meta} />
       </div>
       <div className="receiver-bar" role="group" aria-label="Radio controls">
+        {offer && !message ? (
+          <div className="notice">
+            <span>
+              {getCountryMeta(offer.country).flag} {offer.station.name}
+            </span>
+            <button
+              onClick={() => {
+                radio.playFrom(offer.country, offer.station)
+                setOffer(null)
+              }}
+            >
+              Listen
+            </button>
+            <button className="dismiss" aria-label="Dismiss" onClick={() => setOffer(null)}>
+              ×
+            </button>
+          </div>
+        ) : message ? (
+          <p className="notice" aria-hidden="true">
+            {message}
+          </p>
+        ) : state === 'No signal' ? (
+          <div className="notice">
+            <span>{name} is not answering. Still trying…</span>
+            <button onClick={() => step(true)}>Next station</button>
+          </div>
+        ) : null}
         <button
           className="power"
           aria-label={power ? 'Turn radio off' : 'Turn radio on'}
@@ -159,7 +233,7 @@ export default function App() {
           <Icon name="power" />
         </button>
         <button
-          className="seek"
+          className="seek previous"
           aria-label="Previous station"
           disabled={!stations.length}
           onClick={() => step(false)}
@@ -175,20 +249,39 @@ export default function App() {
           >
             {band}
           </button>
-          <div>
-            <strong
-              aria-live="polite"
-              title={[name, station?.city, station?.genre].filter(Boolean).join(' · ')}
-            >
-              {name}
-            </strong>
+          <button className="now" title={power ? 'Show stations' : 'Listen'} onClick={press}>
+            <strong>{name}</strong>
             <small>
-              {frequency} <span>{state}</span>
+              {frequency} <span>{power ? state : 'Tap to listen'}</span>
+              {power && place && <i>{place}</i>}
             </small>
-          </div>
+          </button>
+          <button
+            className="save"
+            aria-label={'Save ' + (tuned?.name ?? 'station')}
+            aria-pressed={saved.isSaved(tuned)}
+            disabled={!tuned}
+            onClick={save}
+          >
+            <Icon name="star" />
+          </button>
+          <TuningStrip
+            band={band}
+            freq={dial}
+            stations={stations}
+            lit={power}
+            onTune={radio.setFreq}
+            onTick={radio.tick}
+          />
         </div>
+        <span className="sr-only" aria-live="polite">
+          {power ? `${name}, ${state}` : 'Radio off'}
+        </span>
+        <span className="sr-only" role="status">
+          {message || (offer && `${offer.station.name} was shared with you`)}
+        </span>
         <button
-          className="seek"
+          className="seek next"
           aria-label="Next station"
           disabled={!stations.length}
           onClick={() => step(true)}
@@ -206,30 +299,33 @@ export default function App() {
             onChange={(e) => radio.setVolume(e.target.valueAsNumber / 100)}
           />
         </label>
-        <button
-          className="browse country"
-          aria-label={'Change country, ' + meta.name}
-          onClick={() => setPage('Countries')}
-        >
-          <Icon name="globe" />
-          <span>{meta.name}</span>
-        </button>
-        <button className="browse" onClick={() => setPage('Stations')}>
-          <Icon name="stations" />
-          Stations
-        </button>
-        <button
-          className="browse map"
-          aria-label="Country map table"
-          aria-pressed={table}
-          title={table ? 'Show radio only' : 'Show country map table'}
-          onClick={toggleTable}
-        >
-          <Icon name="map" />
-          Map
-        </button>
+        <SleepTimer power={power} sleepAt={radio.sleepAt} setSleep={radio.setSleep} />
+        <div className="places">
+          <button
+            className="browse country"
+            aria-label={'Change country, ' + meta.name}
+            onClick={() => setPage('Countries')}
+          >
+            <Icon name="globe" />
+            <span>{meta.name}</span>
+          </button>
+          <button className="browse" aria-label="Stations" onClick={() => setPage('Stations')}>
+            <Icon name="stations" />
+            <span>Stations</span>
+          </button>
+          <button
+            className="browse map"
+            aria-label="Country map table"
+            aria-pressed={table}
+            title={table ? 'Show radio only' : 'Show country map table'}
+            onClick={toggleTable}
+          >
+            <Icon name="map" />
+            <span>Map</span>
+          </button>
+        </div>
       </div>
-      {page && <Directory page={page} radio={radio} onPage={setPage} tuned={tuned} />}
+      {page && <Directory page={page} radio={radio} onPage={setPage} tuned={tuned} saved={saved} />}
     </main>
   )
 }

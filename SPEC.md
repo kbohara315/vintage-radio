@@ -52,8 +52,18 @@ Everything is drawn in code (SVG/CSS). No photos, no external images or fonts fr
 - Knobs: drag in a circle or drag up/down, mouse wheel, touch, and keyboard (arrows; Shift =
   bigger step). Soft tick sounds while turning. Honour `prefers-reduced-motion` for visual motion.
 - Visualizer: the speaker cone scales with bass (and jitters slightly with mids), the grille shimmers with treble/mid, the dial lamp glow follows level, the LED follows signal. Driven by `RadioEngine.readVisual` (real analyser data where the station allows it, a simulated signal otherwise) from a single rAF loop writing transform/opacity on leaf elements. No movement under `prefers-reduced-motion` except a slow lamp change.
-- Under the radio: an "on air" card (station, frequency, city/genre, status Connecting / Live / No signal), a small "Stations" list popover, and an "About / Credits" dialog crediting stream sources. Keys: `[` `]` / PageUp PageDown step stations.
-- State (band, both dial positions, volume) persists in localStorage. Power never persists.
+- Under the radio: the control panel. Its glass shows band, station, frequency and status
+  (Tap to listen / Connecting / Live / No signal), a star to save, and a sliding dial
+  (`src/ui/TuningStrip.tsx`): drag, flick or tap it; it settles on a station within reach. Keys: `[` `]` /
+  PageUp PageDown step stations, `S` saves, `N` turns the lights on or off.
+- Directory: Saved, Stations (this country first, then the whole world through Radio Browser) and
+  Countries. A bottom sheet on phones, a dialog elsewhere.
+- Night: follows the device until the listener chooses. Only the dial lamp lights the radio.
+- Lock screen and media keys show the station and offer play, pause, next and previous.
+- Sleep timer: fades out over the last 20 s, then turns the radio off. Never persists.
+- Shared links (`#/NP/Station%20Name`) carry a country and a name, never a stream URL, and only offer
+  the station: playing needs a tap.
+- State (band, both dial positions, volume, country, saved stations, night) persists in localStorage. Power never persists.
 - Works from 320 px phones to wide desktops, portrait and landscape.
 
 ## Contracts

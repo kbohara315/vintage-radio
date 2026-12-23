@@ -76,7 +76,9 @@ that Somalia and Cyprus are shown whole and Crimea is part of Ukraine.
 
 Space or P power, B band, ←/→ tune (Shift for a bigger step), `[` / `]` or PageUp/PageDown
 previous/next station on the current band, ↑/↓ volume, O loudness, `,` / `.` tone. The "Stations"
-button opens a searchable list; picking a station tunes to it and switches the radio on.
+button opens a searchable list; picking a station tunes to it and switches the radio on. S saves the station, N turns
+the lights on or off. The search covers this country first, then sends what you type to Radio Browser
+to look worldwide.
 
 ## Install it as an app (PWA)
 

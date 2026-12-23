@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { buildBase } from './base'
 import { buildSony } from './cabinet'
-import { contactShadow } from './finishes'
+import { contactShadow, lampPool } from './finishes'
 import { getCountryMeta } from '../../data/countries'
 import type { Radio } from '../../hooks/useRadio'
 import { bindPanel, updatePanel, type Control } from './interaction'
@@ -15,6 +15,7 @@ type ViewerProps = {
   onControl: (name: Control | null) => void
   resetId: number
   table: boolean
+  night: boolean
 }
 
 const radioHome = new T.Vector3(0.485, 0.285, 1).setLength(850)
@@ -42,7 +43,7 @@ function disposeScene(scene: T.Scene) {
 function showRadio(
   canvas: HTMLCanvasElement,
   title: HTMLElement,
-  current: () => Pick<ViewerProps, 'receiver' | 'table'>,
+  current: () => Pick<ViewerProps, 'receiver' | 'table' | 'night'>,
   onControl: ViewerProps['onControl'],
 ) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true })
@@ -64,7 +65,6 @@ function showRadio(
     room.dispose()
   }
   bakeStudio()
-  scene.environmentIntensity = 0.65
   const { radio, panelControls, cloth, wood } = buildSony()
   const country = buildBase(wood.clone(), () => invalidate())
   // Write premultiplied alpha straight to the transparent canvas. The relief still
@@ -83,7 +83,14 @@ function showRadio(
   )
   shadow.rotation.x = -Math.PI / 2
   shadow.position.set(0, -115.7, 1)
-  scene.add(radio, shadow, country.base)
+  // The dial lamp spilling onto the surface in front of the radio, seen only at night.
+  const pool = new T.Mesh(
+    new T.PlaneGeometry(660, 420),
+    new T.MeshBasicMaterial({ map: lampPool(), transparent: true, depthWrite: false, opacity: 0 }),
+  )
+  pool.rotation.x = -Math.PI / 2
+  pool.position.set(70, -115.5, 170)
+  scene.add(radio, shadow, pool, country.base)
   // Cache shadows whenever the physical switches and table are still.
   renderer.shadowMap.enabled = true
   renderer.shadowMap.autoUpdate = false
@@ -105,7 +112,11 @@ function showRadio(
   key.shadow.intensity = 0.65
   const fill = new T.DirectionalLight(0xe5efff, 1.35)
   fill.position.set(4, 2, -3)
-  scene.add(key, fill)
+  const lamp = new T.PointLight(0xff9a3d, 0, 0, 1)
+  lamp.position.set(66, 0, 190)
+  scene.add(key, fill, lamp)
+  const sun = new T.Color(0xfff2df)
+  const moon = new T.Color(0x9db4e6)
   canvas.addEventListener('pointerdown', interrupt, true)
   canvas.addEventListener('wheel', interrupt, { capture: true, passive: true })
   const panel = bindPanel(canvas, camera, panelControls, () => current().receiver, onControl)
@@ -199,6 +210,11 @@ function showRadio(
   let dirty = true
   let drawn = 0
   let disposed = false
+  // 0 = day, 1 = night; and how warm the dial lamp is. Both ease towards their goal.
+  let dusk = current().night ? 1 : 0
+  let glow = 0
+  const ease = (value: number, goal: number, step: number) =>
+    reduced.matches ? goal : value + T.MathUtils.clamp(goal - value, -step, step)
   function draw(now: number) {
     // Redraws that only follow the sound are capped at about 30 fps.
     if (!dirty && !(intro && country.ready()) && !handoff && now - drawn < 30) {
@@ -206,9 +222,13 @@ function showRadio(
       return
     }
     dirty = false
+    const elapsed = Math.min(50, now - drawn)
     drawn = now
     frame = 0
-    const { receiver: r, table: requested } = current()
+    const { receiver: r, table: requested, night } = current()
+    dusk = ease(dusk, night ? 1 : 0, elapsed / 900)
+    glow = ease(glow, r.power ? 1 : 0, elapsed / 600)
+    const lighting = dusk !== (night ? 1 : 0) || glow !== (r.power ? 1 : 0)
     const switching = requested !== table
     if (switching) {
       table = requested
@@ -227,7 +247,17 @@ function showRadio(
     const bandX = panelControls.band.position.x
     const loudnessX = panelControls.loudness.position.x
     updatePanel(panelControls, r)
-    if (animate) panelControls.scale.emissiveIntensity += levels.level * 0.5
+    const warmth = glow * glow
+    const sound = animate ? levels.level : 0
+    panelControls.scale.emissiveIntensity = warmth * (1.7 + dusk * 0.9 + sound * 0.5)
+    panelControls.pointer.emissiveIntensity = warmth
+    scene.environmentIntensity = lerp(0.65, 0.17, dusk)
+    key.intensity = lerp(1.75, 0.5, dusk)
+    key.color.lerpColors(sun, moon, dusk)
+    fill.intensity = lerp(1.35, 0.9, dusk)
+    lamp.intensity = dusk * warmth * (150 + sound * 90)
+    pool.material.opacity = dusk * warmth * (0.5 + sound * 0.35) * (1 - tableOpacity)
+    pool.visible = pool.material.opacity > 0
     if (bandX !== panelControls.band.position.x || loudnessX !== panelControls.loudness.position.x)
       renderer.shadowMap.needsUpdate = true
     const built = table && country.show(r.country)
@@ -254,7 +284,8 @@ function showRadio(
     if (viewChanged) frameView()
     renderer.render(scene, camera)
     // An intro waiting for the relief is woken by the load, not by polling.
-    if (animate || (intro && country.ready()) || handoff) schedule()
+    if (lighting) invalidate()
+    else if (animate || (intro && country.ready()) || handoff) schedule()
   }
   function invalidate() {
     dirty = true
@@ -418,17 +449,17 @@ function showRadio(
   }
 }
 
-export default function Viewer({ receiver, onControl, resetId, table }: ViewerProps) {
+export default function Viewer({ receiver, onControl, resetId, table, night }: ViewerProps) {
   const ref = useRef<HTMLCanvasElement>(null)
   const title = useRef<HTMLDivElement>(null)
   const name = getCountryMeta(receiver.country).name
   const [failed, setFailed] = useState(false)
-  const live = useRef({ receiver, table })
+  const live = useRef({ receiver, table, night })
   const viewer = useRef<ReturnType<typeof showRadio> | null>(null)
   useLayoutEffect(() => {
-    live.current = { receiver, table }
+    live.current = { receiver, table, night }
     viewer.current?.invalidate()
-  }, [receiver, table])
+  }, [receiver, table, night])
   useEffect(() => {
     viewer.current?.reset()
   }, [resetId])

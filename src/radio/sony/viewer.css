@@ -1,6 +1,6 @@
 body {
   margin: 0;
-  background: #f5e2cd;
+  background: var(--room-edge, #f5e2cd);
   overflow: hidden;
   overscroll-behavior: none;
 }
@@ -30,8 +30,8 @@ body {
   letter-spacing: 0.16em;
   text-indent: 0.16em;
   line-height: 1;
-  color: #925627;
-  text-shadow: 0 1px 0 #fff9ea;
+  color: var(--brass);
+  text-shadow: 0 1px 0 var(--etch);
 }
 @media (max-aspect-ratio: 4/5) {
   .country-title {
@@ -46,5 +46,5 @@ body {
   padding: 0 24px;
   box-sizing: border-box;
   text-align: center;
-  color: #5c3a1e;
+  color: var(--ink);
 }
